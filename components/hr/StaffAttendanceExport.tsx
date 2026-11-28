@@ -35,10 +35,10 @@ interface StaffSummaryRow {
   forgotCheckoutCount: number;
   totalWorkMinutes: number;
   approvedOvertimeHours: number;
+  dailyLogs: any[];
 }
 
 export default function StaffAttendanceExport({ user }: Props) {
-  // Default periode payroll: jika sudah lewat tgl 28, arahkan ke periode bulan berikutnya
   const getDefaultPayrollMonth = () => {
     const now = new Date();
     const witaDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(now);
@@ -52,7 +52,7 @@ export default function StaffAttendanceExport({ user }: Props) {
 
   const [selectedMonth, setSelectedMonth] = useState<string>(getDefaultPayrollMonth());
   const [selectedLoc, setSelectedLoc] = useState<string>('all');
-  const [activeViewTab, setActiveViewTab] = useState<'SUMMARY' | 'LOGS'>('SUMMARY');
+  const [activeViewTab, setActiveViewTab] = useState<'SUMMARY' | 'PER_STAFF_DETAIL'>('SUMMARY');
   const [locations, setLocations] = useState<any[]>([]);
   const [attendanceData, setAttendanceData] = useState<any[]>([]);
   const [overtimeData, setOvertimeData] = useState<any[]>([]);
@@ -115,8 +115,8 @@ export default function StaffAttendanceExport({ user }: Props) {
         `)
         .gte('attendance_date', startDate)
         .lte('attendance_date', endDate)
-        .order('attendance_date', { ascending: false })
-        .order('clock_in', { ascending: false });
+        .order('attendance_date', { ascending: true })
+        .order('clock_in', { ascending: true });
 
       if (error) throw error;
       setAttendanceData(data || []);
@@ -158,13 +158,13 @@ export default function StaffAttendanceExport({ user }: Props) {
     }
   };
 
-  // Shift 2 otomatis jika clock-in >= 14:00 WITA; masuk baku 16:00 + toleransi 15 mnt (16:15)
+  // Shift 2 otomatis jika clock-in >= 13:00 WITA; masuk baku 16:00 + toleransi 15 mnt (16:15)
   const evaluateAttendanceRecord = (row: any) => {
     const timeInfo = getWitaHourMinute(row.clock_in);
     let effectiveShift: 'SHIFT_1' | 'SHIFT_2' | 'FULL_DAY' =
       row.shift === 'SHIFT_2' ? 'SHIFT_2' : row.shift === 'FULL_DAY' ? 'FULL_DAY' : 'SHIFT_1';
 
-    if (timeInfo && timeInfo.hour >= 14 && effectiveShift === 'SHIFT_1') {
+    if (timeInfo && timeInfo.hour >= 13 && effectiveShift === 'SHIFT_1') {
       effectiveShift = 'SHIFT_2';
     }
 
@@ -225,6 +225,19 @@ export default function StaffAttendanceExport({ user }: Props) {
     }
   };
 
+  const formatDateIndo = (dateStr: string) => {
+    try {
+      return new Intl.DateTimeFormat('id-ID', {
+        weekday: 'short',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric'
+      }).format(new Date(`${dateStr}T00:00:00`));
+    } catch {
+      return dateStr;
+    }
+  };
+
   const buildSummaryByLocation = (targetLocId: string) => {
     const filteredAtt =
       targetLocId === 'all'
@@ -264,6 +277,7 @@ export default function StaffAttendanceExport({ user }: Props) {
           forgotCheckoutCount: 0,
           totalWorkMinutes: 0,
           approvedOvertimeHours: 0,
+          dailyLogs: [],
           uniqueDates: new Set<string>(),
           outletSet: new Set<string>()
         };
@@ -273,6 +287,7 @@ export default function StaffAttendanceExport({ user }: Props) {
       if (row.attendance_date) entry.uniqueDates.add(row.attendance_date);
       if (outletName !== '-') entry.outletSet.add(outletName);
       entry.totalSessions += 1;
+      entry.dailyLogs.push(row);
 
       if (evalRes.effectiveShift === 'SHIFT_2') entry.shift2Count += 1;
       else entry.shift1Count += 1;
@@ -296,22 +311,31 @@ export default function StaffAttendanceExport({ user }: Props) {
     });
 
     const summaryRows: StaffSummaryRow[] = Object.values(staffMap)
-      .map((item) => ({
-        staffKey: item.staffKey,
-        staffName: item.staffName,
-        role: item.role,
-        outlets: Array.from(item.outletSet),
-        totalWorkingDays: item.uniqueDates.size,
-        totalSessions: item.totalSessions,
-        shift1Count: item.shift1Count,
-        shift2Count: item.shift2Count,
-        onTimeCount: item.onTimeCount,
-        lateCount: item.lateCount,
-        totalLateMinutes: item.totalLateMinutes,
-        forgotCheckoutCount: item.forgotCheckoutCount,
-        totalWorkMinutes: item.totalWorkMinutes,
-        approvedOvertimeHours: Math.round(item.approvedOvertimeHours * 10) / 10
-      }))
+      .map((item) => {
+        const sortedDaily = [...item.dailyLogs].sort((a, b) => {
+          const dCmp = (a.attendance_date || '').localeCompare(b.attendance_date || '');
+          if (dCmp !== 0) return dCmp;
+          return (a.clock_in || '').localeCompare(b.clock_in || '');
+        });
+
+        return {
+          staffKey: item.staffKey,
+          staffName: item.staffName,
+          role: item.role,
+          outlets: Array.from(item.outletSet),
+          totalWorkingDays: item.uniqueDates.size,
+          totalSessions: item.totalSessions,
+          shift1Count: item.shift1Count,
+          shift2Count: item.shift2Count,
+          onTimeCount: item.onTimeCount,
+          lateCount: item.lateCount,
+          totalLateMinutes: item.totalLateMinutes,
+          forgotCheckoutCount: item.forgotCheckoutCount,
+          totalWorkMinutes: item.totalWorkMinutes,
+          approvedOvertimeHours: Math.round(item.approvedOvertimeHours * 10) / 10,
+          dailyLogs: sortedDaily
+        };
+      })
       .sort((a, b) => a.staffName.localeCompare(b.staffName));
 
     return { filteredAtt, summaryRows };
@@ -350,13 +374,14 @@ export default function StaffAttendanceExport({ user }: Props) {
     lines.push(`"LAPORAN ABSENSI & REKAP PENGGAJIAN SDM BAKSO IBU"`);
     lines.push(`"Cabang";"${locLabel.replace(/_/g, ' ')}"`);
     lines.push(`"Periode Cut-Off";"${cutOffRange.label} (${cutOffRange.startDate} s/d ${cutOffRange.endDate})"`);
-    lines.push(`"Aturan Jam Masuk";"Shift 1: 09:00 (Tol 15m) | Shift 2: 16:00 (Tol 15m, Deteksi >= 14:00)"`);
+    lines.push(`"Aturan Jam Masuk";"Shift 1 (< 13:00): Masuk 09:00 (Tol 15m) | Shift 2 (>= 13:00): Masuk 16:00 (Tol 15m)"`);
     lines.push('');
 
-    lines.push(`"=== BAGIAN 1: REKAP TOTAL HARI KERJA PER KRU (SIAP PAYROLL) ==="`);
+    // BAGIAN 1: REKAP RINGKASAN PER KARYAWAN
+    lines.push(`"=== BAGIAN 1: RINGKASAN TOTAL HARI KERJA PER KARYAWAN (SIAP PAYROLL) ==="`);
     const summaryHeaders = [
       'No',
-      'Nama Staf',
+      'Nama Karyawan',
       'Jabatan',
       'Outlet Tugas',
       'Total Hari Kerja (Hadir)',
@@ -406,51 +431,63 @@ export default function StaffAttendanceExport({ user }: Props) {
     lines.push('');
     lines.push('');
 
-    lines.push(`"=== BAGIAN 2: RINCIAN LOG ABSENSI HARIAN ==="`);
-    const detailHeaders = [
-      'Tanggal',
-      'Nama Staf',
-      'Jabatan',
-      'Shift',
-      'Outlet Cabang',
-      'Jam Masuk (WITA)',
-      'Jam Pulang (WITA)',
-      'Durasi Kerja',
-      'Status Kedisiplinan',
-      'Menit Terlambat',
-      'Status Check-Out'
-    ];
-    lines.push(detailHeaders.join(';'));
+    // BAGIAN 2: DETAIL HARIAN DIKELOMPOKKAN PER KARYAWAN
+    lines.push(`"=== BAGIAN 2: DETAIL KEHADIRAN HARIAN PER KARYAWAN ==="`);
 
-    filteredAtt.forEach((row) => {
-      const outletName = row.locations?.name ? `Outlet ${row.locations.name}` : '-';
-      const inWita = formatTimeWita(row.clock_in);
-      const outWita = formatTimeWita(row.clock_out);
-      const duration = formatDurationText(getWorkMinutes(row.clock_in, row.clock_out));
-      const evalRes = evaluateAttendanceRecord(row);
-      const shiftLabel =
-        evalRes.effectiveShift === 'SHIFT_2'
-          ? 'Shift 2 (16:00)'
-          : evalRes.effectiveShift === 'FULL_DAY'
-          ? 'Full Day'
-          : 'Shift 1 (09:00)';
-      const statusCheckout = row.clock_out ? 'SELESAI' : 'LUPA / BELUM CHECKOUT';
-
+    summaryRows.forEach((staff, sIdx) => {
+      lines.push('');
+      lines.push(
+        `"${sIdx + 1}. ${staff.staffName.toUpperCase()} (${staff.role}) - Total Hadir: ${staff.totalWorkingDays} Hari (${staff.shift1Count} Shift 1, ${staff.shift2Count} Shift 2, ${staff.lateCount}x Telat)"`
+      );
       lines.push(
         [
-          `"${row.attendance_date}"`,
-          `"${row.staff_name}"`,
-          `"${row.role || 'Kru'}"`,
-          `"${shiftLabel}"`,
-          `"${outletName}"`,
-          `"${inWita}"`,
-          `"${outWita}"`,
-          `"${duration}"`,
-          `"${evalRes.statusLabel}"`,
-          `"${evalRes.lateMinutes}"`,
-          `"${statusCheckout}"`
+          'Hari ke-',
+          'Tanggal',
+          'Hari',
+          'Outlet',
+          'Shift',
+          'Jam Masuk (WITA)',
+          'Jam Pulang (WITA)',
+          'Durasi Kerja',
+          'Status Kedisiplinan',
+          'Menit Terlambat',
+          'Status Check-Out'
         ].join(';')
       );
+
+      staff.dailyLogs.forEach((row, dIdx) => {
+        const outletName = row.locations?.name ? `Outlet ${row.locations.name}` : '-';
+        const inWita = formatTimeWita(row.clock_in);
+        const outWita = formatTimeWita(row.clock_out);
+        const duration = formatDurationText(getWorkMinutes(row.clock_in, row.clock_out));
+        const evalRes = evaluateAttendanceRecord(row);
+        const shiftLabel =
+          evalRes.effectiveShift === 'SHIFT_2'
+            ? 'Shift 2'
+            : evalRes.effectiveShift === 'FULL_DAY'
+            ? 'Full Day'
+            : 'Shift 1';
+        const statusCheckout = row.clock_out ? 'SELESAI' : 'LUPA CHECK-OUT';
+        const dayName = new Intl.DateTimeFormat('id-ID', { weekday: 'long' }).format(
+          new Date(`${row.attendance_date}T00:00:00`)
+        );
+
+        lines.push(
+          [
+            `"${dIdx + 1}"`,
+            `"${row.attendance_date}"`,
+            `"${dayName}"`,
+            `"${outletName}"`,
+            `"${shiftLabel}"`,
+            `"${inWita}"`,
+            `"${outWita}"`,
+            `"${duration}"`,
+            `"${evalRes.statusLabel}"`,
+            `"${evalRes.lateMinutes}"`,
+            `"${statusCheckout}"`
+          ].join(';')
+        );
+      });
     });
 
     const csvContent = lines.join('\r\n');
@@ -482,7 +519,7 @@ export default function StaffAttendanceExport({ user }: Props) {
               Rekap Absensi & Penggajian SDM (Cut-Off 28 – 28)
             </h2>
             <p className="text-xs font-medium text-slate-500">
-              Periode Aktif: <b className="text-indigo-700">{cutOffRange.label}</b> • Shift 2 masuk 16:00 (Tol. 15 mnt)
+              Periode Aktif: <b className="text-indigo-700">{cutOffRange.label}</b> • Absen ≥ 13:00 = Shift 2 (Masuk 16:00, Tol. 15m)
             </p>
           </div>
         </div>
@@ -628,8 +665,8 @@ export default function StaffAttendanceExport({ user }: Props) {
         </div>
       </div>
 
-      {/* Tab Switcher: Rekap Hari Kerja per Kru vs Rincian Harian */}
-      <div className="flex items-center gap-2 bg-slate-50 p-1.5 rounded-2xl border border-slate-100 w-fit">
+      {/* Tab Switcher */}
+      <div className="flex flex-wrap items-center gap-2 bg-slate-50 p-1.5 rounded-2xl border border-slate-100 w-fit">
         <button
           type="button"
           onClick={() => setActiveViewTab('SUMMARY')}
@@ -639,29 +676,29 @@ export default function StaffAttendanceExport({ user }: Props) {
               : 'text-slate-500 hover:text-slate-900'
           }`}
         >
-          1. Rekap Total Hari Kerja per Kru ({displayedSummary.length})
+          1. Ringkasan Total Hari Kerja ({displayedSummary.length} Orang)
         </button>
         <button
           type="button"
-          onClick={() => setActiveViewTab('LOGS')}
+          onClick={() => setActiveViewTab('PER_STAFF_DETAIL')}
           className={`px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
-            activeViewTab === 'LOGS'
+            activeViewTab === 'PER_STAFF_DETAIL'
               ? 'bg-white text-indigo-900 shadow-xs'
               : 'text-slate-500 hover:text-slate-900'
           }`}
         >
-          2. Rincian Log Harian ({displayedAttendance.length})
+          2. Detail Harian per Karyawan ({displayedAttendance.length} Catatan)
         </button>
       </div>
 
-      {/* TABEL TAMPILAN */}
+      {/* TAB 1: RINGKASAN PER KARYAWAN */}
       {activeViewTab === 'SUMMARY' ? (
         <div className="border border-slate-100 rounded-2xl overflow-hidden shadow-2xs">
           <div className="overflow-x-auto max-h-[32rem] overflow-y-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead className="sticky top-0 bg-slate-50/95 border-b border-slate-100 text-[10px] font-black uppercase text-slate-400 tracking-wider backdrop-blur-xs">
                 <tr>
-                  <th className="py-3 px-4">Nama Kru & Jabatan</th>
+                  <th className="py-3 px-4">Nama Karyawan</th>
                   <th className="py-3 px-3">Outlet Tugas</th>
                   <th className="py-3 px-3 text-center bg-indigo-50/60 text-indigo-900">Total Hari Kerja</th>
                   <th className="py-3 px-3 text-center">Shift 1 / Shift 2</th>
@@ -746,96 +783,121 @@ export default function StaffAttendanceExport({ user }: Props) {
           </div>
         </div>
       ) : (
-        <div className="border border-slate-100 rounded-2xl overflow-hidden shadow-2xs">
-          <div className="overflow-x-auto max-h-[32rem] overflow-y-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="sticky top-0 bg-slate-50/95 border-b border-slate-100 text-[10px] font-black uppercase text-slate-400 tracking-wider backdrop-blur-xs">
-                <tr>
-                  <th className="py-3 px-4">Tanggal</th>
-                  <th className="py-3 px-4">Nama Staf & Posisi</th>
-                  <th className="py-3 px-3">Shift</th>
-                  <th className="py-3 px-3">Cabang</th>
-                  <th className="py-3 px-3 text-center">Clock-In</th>
-                  <th className="py-3 px-3 text-center">Clock-Out</th>
-                  <th className="py-3 px-3 text-center">Durasi</th>
-                  <th className="py-3 px-4 text-center">Kedisiplinan</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-semibold">
-                {loading ? (
-                  <tr>
-                    <td colSpan={8} className="py-12 text-center text-slate-400">
-                      Memuat log presensi periode {cutOffRange.label}...
-                    </td>
-                  </tr>
-                ) : displayedAttendance.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} className="py-12 text-center text-slate-400">
-                      Belum ada data presensi pada periode {cutOffRange.label}.
-                    </td>
-                  </tr>
-                ) : (
-                  displayedAttendance.map((item) => {
-                    const evalRes = evaluateAttendanceRecord(item);
-                    return (
-                      <tr key={item.id} className="hover:bg-slate-50/60 transition-colors">
-                        <td className="py-2.5 px-4 font-bold text-slate-800">
-                          {item.attendance_date}
-                        </td>
-                        <td className="py-2.5 px-4">
-                          <div className="font-extrabold text-slate-900">{item.staff_name}</div>
-                          <div className="text-[10px] text-slate-400 uppercase">{item.role || 'Kru'}</div>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                              evalRes.effectiveShift === 'SHIFT_2'
-                                ? 'bg-indigo-50 text-indigo-700'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            {evalRes.effectiveShift === 'SHIFT_2'
-                              ? 'Shift 2'
-                              : evalRes.effectiveShift === 'FULL_DAY'
-                              ? 'Full Day'
-                              : 'Shift 1'}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-slate-600">
-                          {item.locations?.name ? `Outlet ${item.locations.name}` : '-'}
-                        </td>
-                        <td className="py-2.5 px-3 text-center font-black text-indigo-700">
-                          {formatTimeWita(item.clock_in)}
-                        </td>
-                        <td className="py-2.5 px-3 text-center font-black text-slate-700">
-                          {formatTimeWita(item.clock_out)}
-                        </td>
-                        <td className="py-2.5 px-3 text-center font-bold text-slate-500">
-                          {formatDurationText(getWorkMinutes(item.clock_in, item.clock_out))}
-                        </td>
-                        <td className="py-2.5 px-4 text-center">
-                          <span
-                            className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-black ${
-                              evalRes.isLate
-                                ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            }`}
-                          >
-                            {evalRes.statusLabel}
-                          </span>
-                          {!item.clock_out && (
-                            <span className="block text-[9px] text-amber-600 font-bold mt-0.5">
-                              Belum Check-Out
-                            </span>
-                          )}
-                        </td>
+        /* TAB 2: DETAIL HARIAN DIKELOMPOKKAN PER KARYAWAN */
+        <div className="space-y-4 max-h-[38rem] overflow-y-auto pr-1">
+          {loading ? (
+            <div className="py-12 text-center text-xs text-slate-400 font-bold">
+              Memuat detail harian per karyawan...
+            </div>
+          ) : displayedSummary.length === 0 ? (
+            <div className="py-12 text-center text-xs text-slate-400 font-bold">
+              Belum ada data presensi pada periode {cutOffRange.label}.
+            </div>
+          ) : (
+            displayedSummary.map((staff) => (
+              <div
+                key={staff.staffKey}
+                className="border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs"
+              >
+                <div className="bg-slate-900 text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-black text-xs uppercase tracking-wide">
+                      {staff.staffName}
+                    </span>
+                    <span className="ml-2 text-[10px] font-bold text-slate-300 uppercase">
+                      ({staff.role} • {staff.outlets.join(', ')})
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] font-black">
+                    <span className="px-2.5 py-0.5 rounded-md bg-indigo-600 text-white">
+                      Hadir: {staff.totalWorkingDays} Hari
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-200">
+                      {staff.shift1Count} S1 • {staff.shift2Count} S2
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md ${
+                        staff.lateCount > 0
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-emerald-600 text-white'
+                      }`}
+                    >
+                      {staff.lateCount > 0 ? `Telat ${staff.lateCount}x (${staff.totalLateMinutes} mnt)` : 'Selalu Tepat Waktu'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-100 text-[10px] font-black uppercase text-slate-400">
+                      <tr>
+                        <th className="py-2 px-4 w-12">No</th>
+                        <th className="py-2 px-3">Tanggal</th>
+                        <th className="py-2 px-3">Outlet</th>
+                        <th className="py-2 px-3">Shift</th>
+                        <th className="py-2 px-3 text-center">Jam Masuk</th>
+                        <th className="py-2 px-3 text-center">Jam Pulang</th>
+                        <th className="py-2 px-3 text-center">Durasi</th>
+                        <th className="py-2 px-4 text-center">Status</th>
                       </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-semibold">
+                      {staff.dailyLogs.map((log, dIdx) => {
+                        const evalRes = evaluateAttendanceRecord(log);
+                        return (
+                          <tr key={log.id} className="hover:bg-slate-50/70">
+                            <td className="py-2 px-4 text-slate-400 font-bold">{dIdx + 1}</td>
+                            <td className="py-2 px-3 font-bold text-slate-800">
+                              {formatDateIndo(log.attendance_date)}
+                            </td>
+                            <td className="py-2 px-3 text-slate-600 text-[11px]">
+                              {log.locations?.name ? `Outlet ${log.locations.name}` : '-'}
+                            </td>
+                            <td className="py-2 px-3">
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                  evalRes.effectiveShift === 'SHIFT_2'
+                                    ? 'bg-indigo-50 text-indigo-700'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {evalRes.effectiveShift === 'SHIFT_2' ? 'Shift 2' : 'Shift 1'}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-center font-black text-indigo-700">
+                              {formatTimeWita(log.clock_in)}
+                            </td>
+                            <td className="py-2 px-3 text-center font-black text-slate-700">
+                              {formatTimeWita(log.clock_out)}
+                            </td>
+                            <td className="py-2 px-3 text-center text-slate-500">
+                              {formatDurationText(getWorkMinutes(log.clock_in, log.clock_out))}
+                            </td>
+                            <td className="py-2 px-4 text-center">
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                  evalRes.isLate
+                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                }`}
+                              >
+                                {evalRes.statusLabel}
+                              </span>
+                              {!log.clock_out && (
+                                <span className="block text-[9px] text-amber-600 font-bold">
+                                  Lupa Check-Out
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))
+          )}
         </div>
       )}
     </div>
