@@ -38,9 +38,10 @@ interface StaffProfile {
 export default function LiveExecutiveSummary() {
   const todayWita = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(new Date());
 
+  // Default periode payroll: jika tanggal >= 26, otomatis masuk ke periode bulan berikutnya
   const getDefaultPayrollMonth = () => {
     const [y, m, d] = todayWita.split('-').map(Number);
-    if (d > 28) {
+    if (d >= 26) {
       const next = new Date(y, m, 1);
       return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}`;
     }
@@ -74,14 +75,14 @@ export default function LiveExecutiveSummary() {
   const [savingStaff, setSavingStaff] = useState<boolean>(false);
   const [staffMessage, setStaffMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
-  // Periode Cut-Off: Tanggal 28 bulan lalu s/d Tanggal 28 bulan dipilih
+  // Periode Cut-Off: Tanggal 26 bulan lalu s/d Tanggal 25 bulan dipilih
   const cutOffRange = useMemo(() => {
     const [year, month] = selectedMonth.split('-').map(Number);
     const prevMonthDate = new Date(year, month - 2, 1);
     const startYear = prevMonthDate.getFullYear();
     const startMonth = String(prevMonthDate.getMonth() + 1).padStart(2, '0');
-    const startDate = `${startYear}-${startMonth}-28`;
-    const endDate = `${year}-${String(month).padStart(2, '0')}-28`;
+    const startDate = `${startYear}-${startMonth}-26`;
+    const endDate = `${year}-${String(month).padStart(2, '0')}-25`;
 
     const fmt = (dateStr: string) =>
       new Intl.DateTimeFormat('id-ID', {
@@ -531,7 +532,7 @@ export default function LiveExecutiveSummary() {
     }
   };
 
-  // Ekspor CSV Bulanan Cut-Off 28-28 (Rekap per Karyawan + Detail Harian per Karyawan)
+  // Ekspor CSV Bulanan Cut-Off 26-25 (Rekap per Karyawan + Detail Harian per Karyawan)
   const handleDownloadMonthlyCSV = async (targetLocId: string = selectedLoc, customLocLabel?: string) => {
     setDownloadingMonthly(true);
     try {
@@ -570,7 +571,7 @@ export default function LiveExecutiveSummary() {
         return;
       }
 
-      // Ambil juga lembur yang sudah di-ACC pada periode cut-off 28-28
+      // Ambil lembur yang sudah di-ACC pada periode cut-off 26-25
       let otQuery = supabase
         .from('overtime_requests')
         .select('staff_name, location_id, estimated_hours, status')
@@ -1010,7 +1011,7 @@ export default function LiveExecutiveSummary() {
 
                 <div>
                   <span className="text-[10px] font-bold text-slate-400 block mb-1">
-                    Periode Cut-Off (28 – 28):
+                    Periode Cut-Off (26 – 25):
                   </span>
                   <div className="flex items-center gap-1">
                     <button
