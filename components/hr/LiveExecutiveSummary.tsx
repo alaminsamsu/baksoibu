@@ -19,7 +19,9 @@ import {
   Edit3,
   UserCheck,
   UserX,
-  CheckCircle2
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 
 interface StaffProfile {
@@ -35,10 +37,18 @@ interface StaffProfile {
 
 export default function LiveExecutiveSummary() {
   const todayWita = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(new Date());
-  const currentMonthWita = todayWita.slice(0, 7);
+
+  const getDefaultPayrollMonth = () => {
+    const [y, m, d] = todayWita.split('-').map(Number);
+    if (d > 28) {
+      const next = new Date(y, m, 1);
+      return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}`;
+    }
+    return `${y}-${String(m).padStart(2, '0')}`;
+  };
 
   const [selectedDate, setSelectedDate] = useState<string>(todayWita);
-  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthWita);
+  const [selectedMonth, setSelectedMonth] = useState<string>(getDefaultPayrollMonth());
   const [selectedLoc, setSelectedLoc] = useState<string>('all');
   const [activeSubTab, setActiveSubTab] = useState<'log' | 'database'>('database');
 
@@ -64,6 +74,35 @@ export default function LiveExecutiveSummary() {
   const [savingStaff, setSavingStaff] = useState<boolean>(false);
   const [staffMessage, setStaffMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
+  // Periode Cut-Off: Tanggal 28 bulan lalu s/d Tanggal 28 bulan dipilih
+  const cutOffRange = useMemo(() => {
+    const [year, month] = selectedMonth.split('-').map(Number);
+    const prevMonthDate = new Date(year, month - 2, 1);
+    const startYear = prevMonthDate.getFullYear();
+    const startMonth = String(prevMonthDate.getMonth() + 1).padStart(2, '0');
+    const startDate = `${startYear}-${startMonth}-28`;
+    const endDate = `${year}-${String(month).padStart(2, '0')}-28`;
+
+    const fmt = (dateStr: string) =>
+      new Intl.DateTimeFormat('id-ID', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric'
+      }).format(new Date(`${dateStr}T00:00:00`));
+
+    return {
+      startDate,
+      endDate,
+      label: `${fmt(startDate)} – ${fmt(endDate)}`
+    };
+  }, [selectedMonth]);
+
+  const shiftMonth = (delta: number) => {
+    const [year, month] = selectedMonth.split('-').map(Number);
+    const d = new Date(year, month - 1 + delta, 1);
+    setSelectedMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  };
+
   const cleanLocationName = (name?: string) => {
     if (!name) return 'Semua Cabang / Pusat';
     return `Outlet ${name.replace(/^outlet\s+/i, '').trim()}`;
@@ -79,7 +118,6 @@ export default function LiveExecutiveSummary() {
         }
       }
 
-      // Ambil data dari staff_profiles
       const { data: profiles, error: pError } = await supabase
         .from('staff_profiles')
         .select('*')
@@ -88,7 +126,6 @@ export default function LiveExecutiveSummary() {
       if (!pError && profiles && profiles.length > 0) {
         setStaffProfiles(profiles);
       } else {
-        // Fallback jika database menggunakan tabel users
         const { data: usersData } = await supabase.from('users').select('*').order('active_staff_name');
         if (usersData) {
           const mapped = usersData.map((u: any) => ({
@@ -173,27 +210,73 @@ export default function LiveExecutiveSummary() {
     }
   };
 
+  const getWitaHourMinute = (isoString?: string): { hour: number; minute: number; totalMinutes: number } | null => {
+    if (!isoString) return null;
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Makassar',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      }).formatToParts(new Date(isoString));
+
+      const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? 0);
+      const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
+      return { hour, minute, totalMinutes: hour * 60 + minute };
+    } catch {
+      return null;
+    }
+  };
+
+  // Evaluasi shift (>= 13:00 = Shift 2), keterlambatan (S1 09:00 +15m, S2 16:00 +15m), & status check-out
   const evaluateAttendanceStatus = (item: any) => {
+    const timeInfo = getWitaHourMinute(item.clock_in);
+    let effectiveShift: 'SHIFT_1' | 'SHIFT_2' | 'FULL_DAY' =
+      item.shift === 'SHIFT_2' ? 'SHIFT_2' : item.shift === 'FULL_DAY' ? 'FULL_DAY' : 'SHIFT_1';
+
+    if (timeInfo && timeInfo.hour >= 13 && effectiveShift === 'SHIFT_1') {
+      effectiveShift = 'SHIFT_2';
+    }
+
+    const scheduledStart = effectiveShift === 'SHIFT_2' ? 16 * 60 : 9 * 60;
+    const toleranceLimit = scheduledStart + 15;
+    let isLate = false;
+    let lateMinutes = 0;
+
+    if (timeInfo && timeInfo.totalMinutes > toleranceLimit) {
+      isLate = true;
+      lateMinutes = timeInfo.totalMinutes - scheduledStart;
+    }
+
+    const punctualityLabel = !timeInfo
+      ? '-'
+      : isLate
+      ? `TERLAMBAT (${lateMinutes} mnt)`
+      : 'TEPAT WAKTU';
+
     if (item.clock_out) {
       const start = new Date(item.clock_in).getTime();
       const end = new Date(item.clock_out).getTime();
       const diffMs = end - start;
-      if (diffMs > 0) {
-        const diffMins = Math.floor(diffMs / (1000 * 60));
-        const hours = Math.floor(diffMins / 60);
-        const mins = diffMins % 60;
-        return {
-          isForgotten: false,
-          checkOutDisplay: formatTimeWita(item.clock_out),
-          durationDisplay: `${hours} Jam ${mins} Menit`,
-          statusDisplay: 'SELESAI'
-        };
-      }
+      const diffMins = diffMs > 0 ? Math.floor(diffMs / (1000 * 60)) : 0;
+      const hours = Math.floor(diffMins / 60);
+      const mins = diffMins % 60;
+      return {
+        effectiveShift,
+        isLate,
+        lateMinutes,
+        punctualityLabel,
+        workMinutes: diffMins,
+        isForgotten: false,
+        checkOutDisplay: formatTimeWita(item.clock_out),
+        durationDisplay: diffMins > 0 ? `${hours} Jam ${mins} Menit` : '-',
+        statusDisplay: 'SELESAI'
+      };
     }
 
-    const now = new Date();
     const witaHour = parseInt(
-      new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Makassar', hour: 'numeric', hour12: false }).format(now)
+      new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Makassar', hour: 'numeric', hour12: false }).format(new Date()),
+      10
     );
 
     const isOldDate = item.attendance_date < todayWita;
@@ -201,8 +284,13 @@ export default function LiveExecutiveSummary() {
     const isForgotten = isOldDate || isPast1AMDawn;
 
     if (isForgotten) {
-      const defaultDuration = item.shift === 'FULL_DAY' ? '12 Jam (Standar)' : '8 Jam (Standar)';
+      const defaultDuration = effectiveShift === 'FULL_DAY' ? '12 Jam (Standar)' : '8 Jam (Standar)';
       return {
+        effectiveShift,
+        isLate,
+        lateMinutes,
+        punctualityLabel,
+        workMinutes: effectiveShift === 'FULL_DAY' ? 720 : 480,
         isForgotten: true,
         checkOutDisplay: 'Lupa Check-Out',
         durationDisplay: defaultDuration,
@@ -211,11 +299,23 @@ export default function LiveExecutiveSummary() {
     }
 
     return {
+      effectiveShift,
+      isLate,
+      lateMinutes,
+      punctualityLabel,
+      workMinutes: 0,
       isForgotten: false,
       checkOutDisplay: '-',
       durationDisplay: 'Sedang Bertugas',
       statusDisplay: 'SEDANG BERTUGAS'
     };
+  };
+
+  const formatDurationText = (totalMins: number) => {
+    if (totalMins <= 0) return '-';
+    const h = Math.floor(totalMins / 60);
+    const m = totalMins % 60;
+    return `${h} Jam ${m} Menit`;
   };
 
   const totalActiveStaff = staffProfiles.filter((s) => s.is_active !== false).length;
@@ -236,6 +336,15 @@ export default function LiveExecutiveSummary() {
       };
     });
   }, [locations, attendances]);
+
+  const perintisLoc = useMemo(
+    () => locations.find((l) => (l.name || '').toLowerCase().includes('perintis')),
+    [locations]
+  );
+  const btpLoc = useMemo(
+    () => locations.find((l) => (l.name || '').toLowerCase().includes('btp')),
+    [locations]
+  );
 
   // Modal Handler Tambah Karyawan
   const handleOpenCreateModal = () => {
@@ -273,13 +382,11 @@ export default function LiveExecutiveSummary() {
     if (!confirm(confirmText)) return;
 
     try {
-      // Update ke staff_profiles
       await supabase
         .from('staff_profiles')
         .update({ is_active: nextStatus, updated_at: new Date().toISOString() })
         .eq('id', p.id);
 
-      // Sinkronisasi ke users jika ada
       await supabase
         .from('users')
         .update({ is_active: nextStatus })
@@ -317,7 +424,6 @@ export default function LiveExecutiveSummary() {
       if (modalMode === 'create') {
         const { error } = await supabase.from('staff_profiles').insert([payload]);
         if (error) {
-          // Fallback coba simpan ke users jika skema lama
           await supabase.from('users').insert([{
             username: formFullName.trim(),
             active_staff_name: formNickname.trim().toUpperCase(),
@@ -335,7 +441,6 @@ export default function LiveExecutiveSummary() {
           .update(payload)
           .eq('id', editingStaffId);
         if (error) {
-          // Fallback coba update ke users
           await supabase.from('users').update({
             username: formFullName.trim(),
             active_staff_name: formNickname.trim().toUpperCase(),
@@ -371,7 +476,7 @@ export default function LiveExecutiveSummary() {
     try {
       const locLabel = selectedLoc === 'all' 
         ? 'Semua_Lokasi' 
-        : locations.find((l) => l.id === selectedLoc)?.name || 'Cabang';
+        : (locations.find((l) => l.id === selectedLoc)?.name || 'Cabang').replace(/\s+/g, '_');
 
       const headers = [
         'Tanggal Presensi',
@@ -382,6 +487,7 @@ export default function LiveExecutiveSummary() {
         'Jam Masuk (Check-In)',
         'Jam Pulang (Check-Out)',
         'Durasi Kerja',
+        'Kedisiplinan',
         'Status Presensi',
         'Titik GPS Terdeteksi',
         'Link Foto Selfie'
@@ -390,7 +496,7 @@ export default function LiveExecutiveSummary() {
       const rows = attendances.map((item) => {
         const evaluated = evaluateAttendanceStatus(item);
         const checkIn = formatTimeWita(item.clock_in);
-        const shiftLabel = item.shift === 'SHIFT_2' ? 'Shift 2' : item.shift === 'FULL_DAY' ? 'Full Day' : 'Shift 1';
+        const shiftLabel = evaluated.effectiveShift === 'SHIFT_2' ? 'Shift 2' : evaluated.effectiveShift === 'FULL_DAY' ? 'Full Day' : 'Shift 1';
         const locName = getLocationName(item);
         const gpsStatus = (item.clock_in_lat && item.clock_in_lng) ? 'YA (TERVERIFIKASI)' : 'TIDAK';
         const photo = item.photo_url || '-';
@@ -404,6 +510,7 @@ export default function LiveExecutiveSummary() {
           `"${checkIn}"`,
           `"${evaluated.checkOutDisplay}"`,
           `"${evaluated.durationDisplay}"`,
+          `"${evaluated.punctualityLabel}"`,
           `"${evaluated.statusDisplay}"`,
           `"${gpsStatus}"`,
           `"${photo}"`
@@ -424,14 +531,11 @@ export default function LiveExecutiveSummary() {
     }
   };
 
-  // Ekspor CSV Bulanan
-  const handleDownloadMonthlyCSV = async () => {
+  // Ekspor CSV Bulanan Cut-Off 28-28 (Rekap per Karyawan + Detail Harian per Karyawan)
+  const handleDownloadMonthlyCSV = async (targetLocId: string = selectedLoc, customLocLabel?: string) => {
     setDownloadingMonthly(true);
     try {
-      const [year, month] = selectedMonth.split('-');
-      const lastDay = new Date(Number(year), Number(month), 0).getDate();
-      const startDate = `${selectedMonth}-01`;
-      const endDate = `${selectedMonth}-${String(lastDay).padStart(2, '0')}`;
+      const { startDate, endDate, label: cutOffLabel } = cutOffRange;
 
       let query = supabase
         .from('staff_attendances')
@@ -454,65 +558,247 @@ export default function LiveExecutiveSummary() {
         .order('attendance_date', { ascending: true })
         .order('clock_in', { ascending: true });
 
-      if (selectedLoc !== 'all') {
-        query = query.eq('location_id', selectedLoc);
+      if (targetLocId !== 'all') {
+        query = query.eq('location_id', targetLocId);
       }
 
       const { data: monthData, error } = await query;
       if (error) throw error;
 
       if (!monthData || monthData.length === 0) {
-        alert(`Tidak ada rekaman presensi pada bulan ${selectedMonth}.`);
+        alert(`Tidak ada rekaman presensi untuk ${customLocLabel || 'pilihan ini'} pada periode ${cutOffLabel}.`);
         return;
       }
 
-      const locLabel = selectedLoc === 'all' 
-        ? 'Semua_Lokasi' 
-        : locations.find((l) => l.id === selectedLoc)?.name || 'Cabang';
+      // Ambil juga lembur yang sudah di-ACC pada periode cut-off 28-28
+      let otQuery = supabase
+        .from('overtime_requests')
+        .select('staff_name, location_id, estimated_hours, status')
+        .eq('status', 'APPROVED')
+        .gte('request_date', startDate)
+        .lte('request_date', endDate);
 
-      const headers = [
-        'Tanggal Presensi',
+      if (targetLocId !== 'all') {
+        otQuery = otQuery.eq('location_id', targetLocId);
+      }
+      const { data: otData } = await otQuery;
+
+      const locLabel =
+        customLocLabel ||
+        (targetLocId === 'all'
+          ? 'Semua_Lokasi'
+          : `Outlet_${(locations.find((l) => String(l.id) === String(targetLocId))?.name || 'Cabang').replace(/\s+/g, '_')}`);
+
+      // Kelompokkan per Karyawan
+      const staffMap: Record<
+        string,
+        {
+          staffName: string;
+          role: string;
+          outlets: Set<string>;
+          uniqueDates: Set<string>;
+          totalSessions: number;
+          shift1Count: number;
+          shift2Count: number;
+          onTimeCount: number;
+          lateCount: number;
+          totalLateMinutes: number;
+          forgotCheckoutCount: number;
+          totalWorkMinutes: number;
+          approvedOvertimeHours: number;
+          logs: any[];
+        }
+      > = {};
+
+      monthData.forEach((item) => {
+        const rawName = (item.staff_name || 'Tanpa Nama').trim();
+        const key = rawName.toLowerCase();
+        const evaluated = evaluateAttendanceStatus(item);
+        const locName = getLocationName(item);
+        const cleanLoc = locName !== '-' ? cleanLocationName(locName) : '-';
+
+        if (!staffMap[key]) {
+          staffMap[key] = {
+            staffName: rawName,
+            role: item.role || 'CREW',
+            outlets: new Set<string>(),
+            uniqueDates: new Set<string>(),
+            totalSessions: 0,
+            shift1Count: 0,
+            shift2Count: 0,
+            onTimeCount: 0,
+            lateCount: 0,
+            totalLateMinutes: 0,
+            forgotCheckoutCount: 0,
+            totalWorkMinutes: 0,
+            approvedOvertimeHours: 0,
+            logs: []
+          };
+        }
+
+        const st = staffMap[key];
+        if (item.attendance_date) st.uniqueDates.add(item.attendance_date);
+        if (cleanLoc !== '-') st.outlets.add(cleanLoc);
+        st.totalSessions += 1;
+
+        if (evaluated.effectiveShift === 'SHIFT_2') st.shift2Count += 1;
+        else st.shift1Count += 1;
+
+        if (evaluated.isLate) {
+          st.lateCount += 1;
+          st.totalLateMinutes += evaluated.lateMinutes;
+        } else {
+          st.onTimeCount += 1;
+        }
+
+        if (evaluated.isForgotten) st.forgotCheckoutCount += 1;
+        st.totalWorkMinutes += evaluated.workMinutes;
+        st.logs.push({ ...item, _evaluated: evaluated, _cleanLoc: cleanLoc });
+      });
+
+      (otData || []).forEach((ot: any) => {
+        const key = (ot.staff_name || '').trim().toLowerCase();
+        if (staffMap[key]) {
+          staffMap[key].approvedOvertimeHours += Number(ot.estimated_hours || 0);
+        }
+      });
+
+      const sortedStaffList = Object.values(staffMap).sort((a, b) =>
+        a.staffName.localeCompare(b.staffName)
+      );
+
+      const lines: string[] = [];
+      lines.push(`"REKAP PRESENSI & PENGGAJIAN SDM BAKSO IBU"`);
+      lines.push(`"Lokasi Outlet";"${locLabel.replace(/_/g, ' ')}"`);
+      lines.push(`"Periode Cut-Off";"${cutOffLabel} (${startDate} s/d ${endDate})"`);
+      lines.push(`"Aturan Shift";"Shift 1 (< 13:00): Masuk 09:00 (Tol 15m) | Shift 2 (>= 13:00): Masuk 16:00 (Tol 15m)"`);
+      lines.push('');
+
+      // BAGIAN 1: RINGKASAN TOTAL HARI KERJA PER KARYAWAN
+      lines.push(`"=== BAGIAN 1: RINGKASAN TOTAL HARI KERJA PER KARYAWAN ==="`);
+      const summaryHeaders = [
+        'No',
         'Nama Pegawai',
         'Peran / Jabatan',
         'Lokasi Outlet',
-        'Shift',
-        'Jam Masuk (Check-In)',
-        'Jam Pulang (Check-Out)',
-        'Durasi Kerja',
-        'Status Presensi',
-        'Titik GPS',
-        'Link Foto Selfie'
+        'Total Hari Kerja (Hadir)',
+        'Total Shift',
+        'Shift 1 (< 13:00)',
+        'Shift 2 (>= 13:00)',
+        'Tepat Waktu',
+        'Terlambat (Kali)',
+        'Total Menit Terlambat',
+        'Lupa Check-Out',
+        'Total Durasi Kerja',
+        'Lembur ACC (Jam)',
+        'Gaji Pokok (Rp)',
+        'Uang Makan / Transport (Rp)',
+        'Upah Lembur (Rp)',
+        'Potongan Terlambat (Rp)',
+        'Total Diterima (Rp)'
       ];
+      lines.push(summaryHeaders.join(';'));
 
-      const rows = monthData.map((item) => {
-        const evaluated = evaluateAttendanceStatus(item);
-        const checkIn = formatTimeWita(item.clock_in);
-        const shiftLabel = item.shift === 'SHIFT_2' ? 'Shift 2' : item.shift === 'FULL_DAY' ? 'Full Day' : 'Shift 1';
-        const locName = getLocationName(item);
-        const gpsStatus = (item.clock_in_lat && item.clock_in_lng) ? 'YA' : 'TIDAK';
-        const photo = item.photo_url || '-';
-
-        return [
-          `"${item.attendance_date}"`,
-          `"${item.staff_name}"`,
-          `"${item.role || 'CREW'}"`,
-          `"${locName !== '-' ? cleanLocationName(locName) : '-'}"`,
-          `"${shiftLabel}"`,
-          `"${checkIn}"`,
-          `"${evaluated.checkOutDisplay}"`,
-          `"${evaluated.durationDisplay}"`,
-          `"${evaluated.statusDisplay}"`,
-          `"${gpsStatus}"`,
-          `"${photo}"`
-        ].join(';');
+      sortedStaffList.forEach((st, idx) => {
+        lines.push(
+          [
+            `"${idx + 1}"`,
+            `"${st.staffName}"`,
+            `"${st.role}"`,
+            `"${Array.from(st.outlets).join(', ') || '-'}"`,
+            `"${st.uniqueDates.size}"`,
+            `"${st.totalSessions}"`,
+            `"${st.shift1Count}"`,
+            `"${st.shift2Count}"`,
+            `"${st.onTimeCount}"`,
+            `"${st.lateCount}"`,
+            `"${st.totalLateMinutes}"`,
+            `"${st.forgotCheckoutCount}"`,
+            `"${formatDurationText(st.totalWorkMinutes)}"`,
+            `"${Math.round(st.approvedOvertimeHours * 10) / 10}"`,
+            `""`,
+            `""`,
+            `""`,
+            `""`,
+            `""`
+          ].join(';')
+        );
       });
 
-      const csvContent = 'sep=;\r\n' + [headers.join(';'), ...rows].join('\r\n');
+      lines.push('');
+      lines.push('');
+
+      // BAGIAN 2: RINCIAN HARIAN DIKELOMPOKKAN PER KARYAWAN
+      lines.push(`"=== BAGIAN 2: DETAIL KEHADIRAN HARIAN PER KARYAWAN ==="`);
+
+      sortedStaffList.forEach((st, sIdx) => {
+        lines.push('');
+        lines.push(
+          `"${sIdx + 1}. ${st.staffName.toUpperCase()} (${st.role}) - Total Hadir: ${st.uniqueDates.size} Hari (${st.shift1Count} Shift 1, ${st.shift2Count} Shift 2, ${st.lateCount}x Terlambat)"`
+        );
+
+        const detailHeaders = [
+          'Hari ke-',
+          'Tanggal Presensi',
+          'Hari',
+          'Lokasi Outlet',
+          'Shift',
+          'Jam Masuk (Check-In)',
+          'Jam Pulang (Check-Out)',
+          'Durasi Kerja',
+          'Kedisiplinan',
+          'Status Presensi',
+          'Titik GPS',
+          'Link Foto Selfie'
+        ];
+        lines.push(detailHeaders.join(';'));
+
+        const sortedLogs = [...st.logs].sort((a, b) => {
+          const dCmp = (a.attendance_date || '').localeCompare(b.attendance_date || '');
+          if (dCmp !== 0) return dCmp;
+          return (a.clock_in || '').localeCompare(b.clock_in || '');
+        });
+
+        sortedLogs.forEach((item, dIdx) => {
+          const evaluated = item._evaluated;
+          const checkIn = formatTimeWita(item.clock_in);
+          const shiftLabel =
+            evaluated.effectiveShift === 'SHIFT_2'
+              ? 'Shift 2'
+              : evaluated.effectiveShift === 'FULL_DAY'
+              ? 'Full Day'
+              : 'Shift 1';
+          const gpsStatus = item.clock_in_lat && item.clock_in_lng ? 'YA' : 'TIDAK';
+          const photo = item.photo_url || '-';
+          const dayName = new Intl.DateTimeFormat('id-ID', { weekday: 'long' }).format(
+            new Date(`${item.attendance_date}T00:00:00`)
+          );
+
+          lines.push(
+            [
+              `"${dIdx + 1}"`,
+              `"${item.attendance_date}"`,
+              `"${dayName}"`,
+              `"${item._cleanLoc}"`,
+              `"${shiftLabel}"`,
+              `"${checkIn}"`,
+              `"${evaluated.checkOutDisplay}"`,
+              `"${evaluated.durationDisplay}"`,
+              `"${evaluated.punctualityLabel}"`,
+              `"${evaluated.statusDisplay}"`,
+              `"${gpsStatus}"`,
+              `"${photo}"`
+            ].join(';')
+          );
+        });
+      });
+
+      const csvContent = 'sep=;\r\n' + lines.join('\r\n');
       const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `Presensi_Bulanan_SDM_${locLabel}_${selectedMonth}.csv`;
+      link.download = `Presensi_Bulanan_SDM_${locLabel}_${startDate}_sd_${endDate}.csv`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -621,7 +907,7 @@ export default function LiveExecutiveSummary() {
 
       {/* 3. Panel Administrasi Presensi & Database */}
       <div className="bg-white rounded-3xl border border-slate-100 p-6 sm:p-8 shadow-xs space-y-5">
-        <div className="flex flex-col md:flex-row md:items-center justify-between pb-4 border-b border-slate-100 gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between pb-4 border-b border-slate-100 gap-4">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-md shadow-indigo-600/20">
               <Users className="w-5 h-5" />
@@ -630,8 +916,8 @@ export default function LiveExecutiveSummary() {
               <h2 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
                 Administrasi & Presensi SDM
               </h2>
-              <p className="text-xs font-medium text-slate-400">
-                Database seluruh pegawai, verifikasi GPS & foto selfie presensi.
+              <p className="text-xs font-medium text-slate-500">
+                Cut-Off Payroll: <b className="text-indigo-700">{cutOffRange.label}</b> • Shift 2 (≥13:00, masuk 16:00)
               </p>
             </div>
           </div>
@@ -641,27 +927,51 @@ export default function LiveExecutiveSummary() {
               type="button"
               onClick={handleDownloadDailyCSV}
               disabled={downloadingDaily || attendances.length === 0}
-              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all"
+              className="px-3 py-2 bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>{downloadingDaily ? 'Mengekspor...' : 'Unduh Harian'}</span>
             </button>
 
+            {perintisLoc && (
+              <button
+                type="button"
+                onClick={() => handleDownloadMonthlyCSV(String(perintisLoc.id), 'Outlet_Perintis')}
+                disabled={downloadingMonthly}
+                className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Bulanan Perintis</span>
+              </button>
+            )}
+
+            {btpLoc && (
+              <button
+                type="button"
+                onClick={() => handleDownloadMonthlyCSV(String(btpLoc.id), 'Outlet_BTP')}
+                disabled={downloadingMonthly}
+                className="px-3 py-2 bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Bulanan BTP</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={handleDownloadMonthlyCSV}
+              onClick={() => handleDownloadMonthlyCSV(selectedLoc)}
               disabled={downloadingMonthly}
-              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black flex items-center gap-2 shadow-xs transition-all"
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
             >
-              <FileSpreadsheet className="w-4 h-4" />
-              <span>{downloadingMonthly ? 'Menyiapkan...' : 'Unduh Bulanan (.CSV)'}</span>
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>{downloadingMonthly ? 'Menyiapkan...' : selectedLoc === 'all' ? 'Bulanan Semua (.CSV)' : 'Unduh Bulanan (.CSV)'}</span>
             </button>
 
             <div className="flex bg-slate-100 p-1 rounded-xl text-xs font-bold text-slate-600">
               <button
                 type="button"
                 onClick={() => setActiveSubTab('log')}
-                className={`px-3 py-1.5 rounded-lg transition-all ${
+                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
                   activeSubTab === 'log' ? 'bg-white text-indigo-700 shadow-xs' : 'hover:text-slate-900'
                 }`}
               >
@@ -670,7 +980,7 @@ export default function LiveExecutiveSummary() {
               <button
                 type="button"
                 onClick={() => setActiveSubTab('database')}
-                className={`px-3 py-1.5 rounded-lg transition-all ${
+                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
                   activeSubTab === 'database' ? 'bg-white text-indigo-700 shadow-xs' : 'hover:text-slate-900'
                 }`}
               >
@@ -693,19 +1003,39 @@ export default function LiveExecutiveSummary() {
                       type="date"
                       value={selectedDate}
                       onChange={(e) => setSelectedDate(e.target.value)}
-                      className="pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none"
+                      className="pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none cursor-pointer"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <span className="text-[10px] font-bold text-slate-400 block mb-1">Periode Bulan:</span>
-                  <input
-                    type="month"
-                    value={selectedMonth}
-                    onChange={(e) => setSelectedMonth(e.target.value)}
-                    className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none"
-                  />
+                  <span className="text-[10px] font-bold text-slate-400 block mb-1">
+                    Periode Cut-Off (28 – 28):
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => shiftMonth(-1)}
+                      className="p-1.5 bg-white hover:bg-slate-100 border border-slate-200 rounded-xl text-slate-700 cursor-pointer"
+                      title="Bulan Sebelumnya"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <input
+                      type="month"
+                      value={selectedMonth}
+                      onChange={(e) => setSelectedMonth(e.target.value)}
+                      className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none cursor-pointer"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => shiftMonth(1)}
+                      className="p-1.5 bg-white hover:bg-slate-100 border border-slate-200 rounded-xl text-slate-700 cursor-pointer"
+                      title="Bulan Berikutnya"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div>
@@ -715,7 +1045,7 @@ export default function LiveExecutiveSummary() {
                     <select
                       value={selectedLoc}
                       onChange={(e) => setSelectedLoc(e.target.value)}
-                      className="pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none"
+                      className="pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none cursor-pointer"
                     >
                       <option value="all">Semua Lokasi</option>
                       {locations.map((loc) => (
@@ -732,7 +1062,7 @@ export default function LiveExecutiveSummary() {
                 <button
                   type="button"
                   onClick={fetchAttendanceData}
-                  className="p-2 bg-white border border-slate-200 rounded-xl text-slate-600 hover:bg-slate-100 transition-all"
+                  className="p-2 bg-white border border-slate-200 rounded-xl text-slate-600 hover:bg-slate-100 transition-all cursor-pointer"
                   title="Segarkan Data"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -784,7 +1114,7 @@ export default function LiveExecutiveSummary() {
                                 <button
                                   type="button"
                                   onClick={() => setPreviewPhoto({ url: row.photo_url, name: row.staff_name })}
-                                  className="group relative inline-block focus:outline-none"
+                                  className="group relative inline-block focus:outline-none cursor-pointer"
                                   title="Klik untuk melihat foto selfie"
                                 >
                                   <img
@@ -813,10 +1143,15 @@ export default function LiveExecutiveSummary() {
                               {locName !== '-' ? cleanLocationName(locName) : '-'}
                             </td>
                             <td className="py-3 px-3 font-bold text-indigo-700">
-                              {row.shift || 'SHIFT_1'}
+                              {evaluated.effectiveShift}
                             </td>
-                            <td className="py-3 px-3 font-black text-emerald-600">
-                              {inTime}
+                            <td className="py-3 px-3">
+                              <span className="font-black text-emerald-600 block">{inTime}</span>
+                              {evaluated.isLate && (
+                                <span className="text-[9px] font-black text-rose-600">
+                                  Telat {evaluated.lateMinutes}m
+                                </span>
+                              )}
                             </td>
                             <td className="py-3 px-3">
                               {evaluated.isForgotten ? (
@@ -862,7 +1197,7 @@ export default function LiveExecutiveSummary() {
           </div>
         )}
 
-        {/* SUBTAB 2: DATABASE PEGAWAI (LENGKAP DENGAN AKSI TAMBAH, EDIT, NONAKTIFKAN) */}
+        {/* SUBTAB 2: DATABASE PEGAWAI */}
         {activeSubTab === 'database' && (
           <div className="space-y-4">
             <div className="flex justify-between items-center bg-slate-50 p-3 rounded-2xl border border-slate-100">
@@ -870,11 +1205,10 @@ export default function LiveExecutiveSummary() {
                 Total Pegawai: <b className="text-slate-900">{staffProfiles.length}</b> ({totalActiveStaff} Aktif)
               </span>
 
-              {/* TOMBOL TAMBAH PEGAWAI */}
               <button
                 type="button"
                 onClick={handleOpenCreateModal}
-                className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-xs transition-all"
+                className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>+ Tambah Pegawai</span>
@@ -929,21 +1263,19 @@ export default function LiveExecutiveSummary() {
                           </td>
                           <td className="py-3 px-4 text-center">
                             <div className="flex items-center justify-center gap-1.5">
-                              {/* TOMBOL EDIT */}
                               <button
                                 type="button"
                                 onClick={() => handleOpenEditModal(p)}
-                                className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                                className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer"
                                 title="Edit Pegawai"
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
                               </button>
 
-                              {/* TOMBOL NONAKTIFKAN / AKTIFKAN */}
                               <button
                                 type="button"
                                 onClick={() => handleToggleStaffStatus(p)}
-                                className={`p-1.5 rounded-lg transition-colors ${
+                                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
                                   isActive 
                                     ? 'text-slate-400 hover:text-rose-600 hover:bg-rose-50' 
                                     : 'text-slate-400 hover:text-emerald-600 hover:bg-emerald-50'
@@ -980,7 +1312,7 @@ export default function LiveExecutiveSummary() {
               </div>
               <button 
                 onClick={() => setShowStaffModal(false)}
-                className="p-1 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                className="p-1 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1079,14 +1411,14 @@ export default function LiveExecutiveSummary() {
                 <button
                   type="button"
                   onClick={() => setShowStaffModal(false)}
-                  className="w-1/3 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs rounded-xl transition-all"
+                  className="w-1/3 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs rounded-xl transition-all cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={savingStaff}
-                  className="w-2/3 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs rounded-xl shadow-md shadow-indigo-600/20 transition-all disabled:opacity-40"
+                  className="w-2/3 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs rounded-xl shadow-md shadow-indigo-600/20 transition-all disabled:opacity-40 cursor-pointer"
                 >
                   {savingStaff ? 'Menyimpan...' : (modalMode === 'create' ? 'Simpan Pegawai' : 'Perbarui Pegawai')}
                 </button>
@@ -1107,7 +1439,7 @@ export default function LiveExecutiveSummary() {
               </div>
               <button 
                 onClick={() => setPreviewPhoto(null)} 
-                className="p-1 rounded-xl bg-slate-100 text-slate-500 hover:bg-slate-200"
+                className="p-1 rounded-xl bg-slate-100 text-slate-500 hover:bg-slate-200 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1123,7 +1455,7 @@ export default function LiveExecutiveSummary() {
 
             <button
               onClick={() => setPreviewPhoto(null)}
-              className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl"
+              className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl cursor-pointer"
             >
               Tutup
             </button>
