@@ -38,11 +38,12 @@ interface StaffSummaryRow {
 }
 
 export default function StaffAttendanceExport({ user }: Props) {
+  // Default periode payroll: jika sudah lewat tgl 28, arahkan ke periode bulan berikutnya
   const getDefaultPayrollMonth = () => {
     const now = new Date();
     const witaDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(now);
     const [y, m, d] = witaDateStr.split('-').map(Number);
-    if (d >= 26) {
+    if (d > 28) {
       const next = new Date(y, m, 1);
       return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}`;
     }
@@ -57,13 +58,14 @@ export default function StaffAttendanceExport({ user }: Props) {
   const [overtimeData, setOvertimeData] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
 
+  // Rentang Cut-Off: Tanggal 28 bulan lalu s/d Tanggal 28 bulan dipilih
   const cutOffRange = useMemo(() => {
     const [year, month] = selectedMonth.split('-').map(Number);
-    const prevMonthDate = new Date(year, month - 2, 26);
+    const prevMonthDate = new Date(year, month - 2, 1);
     const startYear = prevMonthDate.getFullYear();
     const startMonth = String(prevMonthDate.getMonth() + 1).padStart(2, '0');
-    const startDate = `${startYear}-${startMonth}-26`;
-    const endDate = `${year}-${String(month).padStart(2, '0')}-25`;
+    const startDate = `${startYear}-${startMonth}-28`;
+    const endDate = `${year}-${String(month).padStart(2, '0')}-28`;
 
     const fmt = (dateStr: string) =>
       new Intl.DateTimeFormat('id-ID', {
@@ -156,10 +158,7 @@ export default function StaffAttendanceExport({ user }: Props) {
     }
   };
 
-  // Klasifikasi Shift & Keterlambatan:
-  // - Clock-in >= 14:00 WITA otomatis Shift 2
-  // - Shift 2: masuk baku 16:00, toleransi 15 menit (batas 16:15 = 975 mnt)
-  // - Shift 1: masuk baku 09:00, toleransi 15 menit (batas 09:15 = 555 mnt)
+  // Shift 2 otomatis jika clock-in >= 14:00 WITA; masuk baku 16:00 + toleransi 15 mnt (16:15)
   const evaluateAttendanceRecord = (row: any) => {
     const timeInfo = getWitaHourMinute(row.clock_in);
     let effectiveShift: 'SHIFT_1' | 'SHIFT_2' | 'FULL_DAY' =
@@ -349,7 +348,7 @@ export default function StaffAttendanceExport({ user }: Props) {
     const lines: string[] = [];
 
     lines.push(`"LAPORAN ABSENSI & REKAP PENGGAJIAN SDM BAKSO IBU"`);
-    lines.push(`"Cabang";" ${locLabel.replace(/_/g, ' ')}"`);
+    lines.push(`"Cabang";"${locLabel.replace(/_/g, ' ')}"`);
     lines.push(`"Periode Cut-Off";"${cutOffRange.label} (${cutOffRange.startDate} s/d ${cutOffRange.endDate})"`);
     lines.push(`"Aturan Jam Masuk";"Shift 1: 09:00 (Tol 15m) | Shift 2: 16:00 (Tol 15m, Deteksi >= 14:00)"`);
     lines.push('');
@@ -480,7 +479,7 @@ export default function StaffAttendanceExport({ user }: Props) {
           </div>
           <div>
             <h2 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
-              Rekap Absensi & Penggajian SDM (Cut-Off 26 – 25)
+              Rekap Absensi & Penggajian SDM (Cut-Off 28 – 28)
             </h2>
             <p className="text-xs font-medium text-slate-500">
               Periode Aktif: <b className="text-indigo-700">{cutOffRange.label}</b> • Shift 2 masuk 16:00 (Tol. 15 mnt)
@@ -539,7 +538,7 @@ export default function StaffAttendanceExport({ user }: Props) {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
         <div>
           <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
-            <Calendar className="w-3.5 h-3.5 text-slate-400" /> Pilih Bulan Penggajian (Tgl 26 Bulan Lalu – 25 Bulan Ini)
+            <Calendar className="w-3.5 h-3.5 text-slate-400" /> Pilih Bulan Penggajian (Tgl 28 Bulan Lalu – 28 Bulan Ini)
           </label>
           <div className="flex items-center gap-1.5">
             <button
