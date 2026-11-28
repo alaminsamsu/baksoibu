@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { 
   FileSpreadsheet, 
@@ -11,28 +11,83 @@ import {
   Users, 
   CheckCircle2, 
   Clock, 
-  Building2 
+  ChevronLeft,
+  ChevronRight,
+  AlertTriangle
 } from 'lucide-react';
 
 interface Props {
   user?: any;
 }
 
-export default function StaffAttendanceExport({ user }: Props) {
-  const now = new Date();
-  const currentYear = now.getFullYear();
-  const currentMonth = String(now.getMonth() + 1).padStart(2, '0');
+interface StaffSummaryRow {
+  staffKey: string;
+  staffName: string;
+  role: string;
+  outlets: string[];
+  totalWorkingDays: number;
+  totalSessions: number;
+  shift1Count: number;
+  shift2Count: number;
+  onTimeCount: number;
+  lateCount: number;
+  totalLateMinutes: number;
+  forgotCheckoutCount: number;
+  totalWorkMinutes: number;
+  approvedOvertimeHours: number;
+}
 
-  const [selectedMonth, setSelectedMonth] = useState<string>(`${currentYear}-${currentMonth}`);
+export default function StaffAttendanceExport({ user }: Props) {
+  const getDefaultPayrollMonth = () => {
+    const now = new Date();
+    const witaDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(now);
+    const [y, m, d] = witaDateStr.split('-').map(Number);
+    if (d >= 26) {
+      const next = new Date(y, m, 1);
+      return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}`;
+    }
+    return `${y}-${String(m).padStart(2, '0')}`;
+  };
+
+  const [selectedMonth, setSelectedMonth] = useState<string>(getDefaultPayrollMonth());
   const [selectedLoc, setSelectedLoc] = useState<string>('all');
+  const [activeViewTab, setActiveViewTab] = useState<'SUMMARY' | 'LOGS'>('SUMMARY');
   const [locations, setLocations] = useState<any[]>([]);
   const [attendanceData, setAttendanceData] = useState<any[]>([]);
+  const [overtimeData, setOvertimeData] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
-  const [downloading, setDownloading] = useState(false);
+
+  const cutOffRange = useMemo(() => {
+    const [year, month] = selectedMonth.split('-').map(Number);
+    const prevMonthDate = new Date(year, month - 2, 26);
+    const startYear = prevMonthDate.getFullYear();
+    const startMonth = String(prevMonthDate.getMonth() + 1).padStart(2, '0');
+    const startDate = `${startYear}-${startMonth}-26`;
+    const endDate = `${year}-${String(month).padStart(2, '0')}-25`;
+
+    const fmt = (dateStr: string) =>
+      new Intl.DateTimeFormat('id-ID', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric'
+      }).format(new Date(`${dateStr}T00:00:00`));
+
+    return {
+      startDate,
+      endDate,
+      label: `${fmt(startDate)} – ${fmt(endDate)}`
+    };
+  }, [selectedMonth]);
+
+  const shiftMonth = (delta: number) => {
+    const [year, month] = selectedMonth.split('-').map(Number);
+    const d = new Date(year, month - 1 + delta, 1);
+    setSelectedMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  };
 
   useEffect(() => {
     async function fetchLocations() {
-      const { data } = await supabase.from('locations').select('id, name');
+      const { data } = await supabase.from('locations').select('id, name').order('name');
       if (data) setLocations(data);
     }
     fetchLocations();
@@ -41,13 +96,9 @@ export default function StaffAttendanceExport({ user }: Props) {
   const fetchMonthlyAttendance = async () => {
     setLoading(true);
     try {
-      const [year, month] = selectedMonth.split('-');
-      const lastDay = new Date(Number(year), Number(month), 0).getDate();
-      const startDate = `${selectedMonth}-01`;
-      const endDate = `${selectedMonth}-${String(lastDay).padStart(2, '0')}`;
+      const { startDate, endDate } = cutOffRange;
 
-      // Query sesuai skema tabel staff_attendances Anda
-      let query = supabase
+      const { data, error } = await supabase
         .from('staff_attendances')
         .select(`
           id,
@@ -62,15 +113,20 @@ export default function StaffAttendanceExport({ user }: Props) {
         `)
         .gte('attendance_date', startDate)
         .lte('attendance_date', endDate)
-        .order('attendance_date', { ascending: false });
+        .order('attendance_date', { ascending: false })
+        .order('clock_in', { ascending: false });
 
-      if (selectedLoc !== 'all') {
-        query = query.eq('location_id', selectedLoc);
-      }
-
-      const { data, error } = await query;
       if (error) throw error;
       setAttendanceData(data || []);
+
+      const { data: otData } = await supabase
+        .from('overtime_requests')
+        .select('id, staff_name, location_id, request_date, estimated_hours, status')
+        .eq('status', 'APPROVED')
+        .gte('request_date', startDate)
+        .lte('request_date', endDate);
+
+      setOvertimeData(otData || []);
     } catch (err: any) {
       console.error('Gagal mengambil histori presensi:', err.message);
     } finally {
@@ -80,23 +136,82 @@ export default function StaffAttendanceExport({ user }: Props) {
 
   useEffect(() => {
     fetchMonthlyAttendance();
-  }, [selectedMonth, selectedLoc]);
+  }, [cutOffRange]);
 
-  // Hitung durasi kerja dalam format "X jam Y mnt"
-  const getWorkDuration = (inTimeStr?: string, outTimeStr?: string) => {
-    if (!inTimeStr || !outTimeStr) return '-';
-    const start = new Date(inTimeStr).getTime();
-    const end = new Date(outTimeStr).getTime();
-    const diffMs = end - start;
-    if (diffMs <= 0) return '-';
+  const getWitaHourMinute = (isoString?: string): { hour: number; minute: number; totalMinutes: number } | null => {
+    if (!isoString) return null;
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Makassar',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      }).formatToParts(new Date(isoString));
 
-    const diffMins = Math.floor(diffMs / (1000 * 60));
-    const hours = Math.floor(diffMins / 60);
-    const mins = diffMins % 60;
-    return `${hours}j ${mins}m`;
+      const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? 0);
+      const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
+      return { hour, minute, totalMinutes: hour * 60 + minute };
+    } catch {
+      return null;
+    }
   };
 
-  // Format jam WITA (HH:mm)
+  // Klasifikasi Shift & Keterlambatan:
+  // - Clock-in >= 14:00 WITA otomatis Shift 2
+  // - Shift 2: masuk baku 16:00, toleransi 15 menit (batas 16:15 = 975 mnt)
+  // - Shift 1: masuk baku 09:00, toleransi 15 menit (batas 09:15 = 555 mnt)
+  const evaluateAttendanceRecord = (row: any) => {
+    const timeInfo = getWitaHourMinute(row.clock_in);
+    let effectiveShift: 'SHIFT_1' | 'SHIFT_2' | 'FULL_DAY' =
+      row.shift === 'SHIFT_2' ? 'SHIFT_2' : row.shift === 'FULL_DAY' ? 'FULL_DAY' : 'SHIFT_1';
+
+    if (timeInfo && timeInfo.hour >= 14 && effectiveShift === 'SHIFT_1') {
+      effectiveShift = 'SHIFT_2';
+    }
+
+    if (!timeInfo) {
+      return {
+        effectiveShift,
+        isLate: false,
+        lateMinutes: 0,
+        statusLabel: 'TANPA JAM MASUK'
+      };
+    }
+
+    const scheduledStart = effectiveShift === 'SHIFT_2' ? 16 * 60 : 9 * 60;
+    const toleranceLimit = scheduledStart + 15;
+
+    if (timeInfo.totalMinutes > toleranceLimit) {
+      const lateMins = timeInfo.totalMinutes - scheduledStart;
+      return {
+        effectiveShift,
+        isLate: true,
+        lateMinutes: lateMins,
+        statusLabel: `TERLAMBAT (${lateMins} mnt)`
+      };
+    }
+
+    return {
+      effectiveShift,
+      isLate: false,
+      lateMinutes: 0,
+      statusLabel: 'TEPAT WAKTU'
+    };
+  };
+
+  const getWorkMinutes = (inTimeStr?: string, outTimeStr?: string) => {
+    if (!inTimeStr || !outTimeStr) return 0;
+    const diffMs = new Date(outTimeStr).getTime() - new Date(inTimeStr).getTime();
+    return diffMs > 0 ? Math.floor(diffMs / (1000 * 60)) : 0;
+  };
+
+  const formatDurationText = (totalMins: number) => {
+    if (totalMins <= 0) return '-';
+    const h = Math.floor(totalMins / 60);
+    const m = totalMins % 60;
+    return `${h}j ${m}m`;
+  };
+
   const formatTimeWita = (isoString?: string) => {
     if (!isoString) return '-';
     try {
@@ -111,45 +226,219 @@ export default function StaffAttendanceExport({ user }: Props) {
     }
   };
 
-  // Statistik Ringkas
-  const totalRecords = attendanceData.length;
-  const sudahCheckoutCount = attendanceData.filter((a) => !!a.clock_out).length;
-  const belumCheckoutCount = totalRecords - sudahCheckoutCount;
+  const buildSummaryByLocation = (targetLocId: string) => {
+    const filteredAtt =
+      targetLocId === 'all'
+        ? attendanceData
+        : attendanceData.filter((a) => String(a.location_id) === String(targetLocId));
 
-  // Ekspor Excel / CSV
-  const handleDownloadCSV = () => {
-    if (attendanceData.length === 0) {
-      alert('Tidak ada data presensi pada bulan ini.');
+    const filteredOt =
+      targetLocId === 'all'
+        ? overtimeData
+        : overtimeData.filter((o) => String(o.location_id) === String(targetLocId));
+
+    const staffMap: Record<
+      string,
+      StaffSummaryRow & { uniqueDates: Set<string>; outletSet: Set<string> }
+    > = {};
+
+    filteredAtt.forEach((row) => {
+      const rawName = (row.staff_name || 'Tanpa Nama').trim();
+      const key = rawName.toLowerCase();
+      const evalRes = evaluateAttendanceRecord(row);
+      const workMins = getWorkMinutes(row.clock_in, row.clock_out);
+      const outletName = row.locations?.name ? `Outlet ${row.locations.name}` : '-';
+
+      if (!staffMap[key]) {
+        staffMap[key] = {
+          staffKey: key,
+          staffName: rawName,
+          role: row.role || 'Kru',
+          outlets: [],
+          totalWorkingDays: 0,
+          totalSessions: 0,
+          shift1Count: 0,
+          shift2Count: 0,
+          onTimeCount: 0,
+          lateCount: 0,
+          totalLateMinutes: 0,
+          forgotCheckoutCount: 0,
+          totalWorkMinutes: 0,
+          approvedOvertimeHours: 0,
+          uniqueDates: new Set<string>(),
+          outletSet: new Set<string>()
+        };
+      }
+
+      const entry = staffMap[key];
+      if (row.attendance_date) entry.uniqueDates.add(row.attendance_date);
+      if (outletName !== '-') entry.outletSet.add(outletName);
+      entry.totalSessions += 1;
+
+      if (evalRes.effectiveShift === 'SHIFT_2') entry.shift2Count += 1;
+      else entry.shift1Count += 1;
+
+      if (evalRes.isLate) {
+        entry.lateCount += 1;
+        entry.totalLateMinutes += evalRes.lateMinutes;
+      } else {
+        entry.onTimeCount += 1;
+      }
+
+      if (!row.clock_out) entry.forgotCheckoutCount += 1;
+      entry.totalWorkMinutes += workMins;
+    });
+
+    filteredOt.forEach((ot) => {
+      const key = (ot.staff_name || '').trim().toLowerCase();
+      if (staffMap[key]) {
+        staffMap[key].approvedOvertimeHours += Number(ot.estimated_hours || 0);
+      }
+    });
+
+    const summaryRows: StaffSummaryRow[] = Object.values(staffMap)
+      .map((item) => ({
+        staffKey: item.staffKey,
+        staffName: item.staffName,
+        role: item.role,
+        outlets: Array.from(item.outletSet),
+        totalWorkingDays: item.uniqueDates.size,
+        totalSessions: item.totalSessions,
+        shift1Count: item.shift1Count,
+        shift2Count: item.shift2Count,
+        onTimeCount: item.onTimeCount,
+        lateCount: item.lateCount,
+        totalLateMinutes: item.totalLateMinutes,
+        forgotCheckoutCount: item.forgotCheckoutCount,
+        totalWorkMinutes: item.totalWorkMinutes,
+        approvedOvertimeHours: Math.round(item.approvedOvertimeHours * 10) / 10
+      }))
+      .sort((a, b) => a.staffName.localeCompare(b.staffName));
+
+    return { filteredAtt, summaryRows };
+  };
+
+  const { filteredAtt: displayedAttendance, summaryRows: displayedSummary } = useMemo(
+    () => buildSummaryByLocation(selectedLoc),
+    [attendanceData, overtimeData, selectedLoc]
+  );
+
+  const perintisLoc = useMemo(
+    () => locations.find((l) => (l.name || '').toLowerCase().includes('perintis')),
+    [locations]
+  );
+  const btpLoc = useMemo(
+    () => locations.find((l) => (l.name || '').toLowerCase().includes('btp')),
+    [locations]
+  );
+
+  const exportCsvForTarget = (targetLocId: string, customLabel?: string) => {
+    const { filteredAtt, summaryRows } = buildSummaryByLocation(targetLocId);
+
+    if (filteredAtt.length === 0) {
+      alert(`Tidak ada data presensi untuk ${customLabel || 'cabang ini'} pada periode ${cutOffRange.label}.`);
       return;
     }
 
-    setDownloading(true);
-    try {
-      const locLabel = selectedLoc === 'all' 
-        ? 'Semua_Outlet' 
-        : locations.find((l) => l.id === selectedLoc)?.name || 'Cabang';
+    const locLabel =
+      customLabel ||
+      (targetLocId === 'all'
+        ? 'Semua_Cabang'
+        : `Outlet_${(locations.find((l) => String(l.id) === String(targetLocId))?.name || 'Cabang').replace(/\s+/g, '_')}`);
 
-      const headers = [
-        'Tanggal',
-        'Nama Staf',
-        'Jabatan / Posisi',
-        'Shift',
-        'Outlet Cabang',
-        'Jam Masuk (Clock-in)',
-        'Jam Pulang (Clock-out)',
-        'Durasi Kerja',
-        'Status Selesai'
-      ];
+    const lines: string[] = [];
 
-      const rows = attendanceData.map((row) => {
-        const outletName = row.locations?.name ? `Outlet ${row.locations.name}` : '-';
-        const inWita = formatTimeWita(row.clock_in);
-        const outWita = formatTimeWita(row.clock_out);
-        const duration = getWorkDuration(row.clock_in, row.clock_out);
-        const shiftLabel = row.shift === 'SHIFT_2' ? 'Shift 2 (Malam)' : row.shift === 'FULL_DAY' ? 'Full Day' : 'Shift 1 (Siang)';
-        const statusSelesai = row.clock_out ? 'SELESAI (SUDAH CHECKOUT)' : 'BELUM CHECKOUT';
+    lines.push(`"LAPORAN ABSENSI & REKAP PENGGAJIAN SDM BAKSO IBU"`);
+    lines.push(`"Cabang";" ${locLabel.replace(/_/g, ' ')}"`);
+    lines.push(`"Periode Cut-Off";"${cutOffRange.label} (${cutOffRange.startDate} s/d ${cutOffRange.endDate})"`);
+    lines.push(`"Aturan Jam Masuk";"Shift 1: 09:00 (Tol 15m) | Shift 2: 16:00 (Tol 15m, Deteksi >= 14:00)"`);
+    lines.push('');
 
-        return [
+    lines.push(`"=== BAGIAN 1: REKAP TOTAL HARI KERJA PER KRU (SIAP PAYROLL) ==="`);
+    const summaryHeaders = [
+      'No',
+      'Nama Staf',
+      'Jabatan',
+      'Outlet Tugas',
+      'Total Hari Kerja (Hadir)',
+      'Total Shift Dijalani',
+      'Total Shift 1',
+      'Total Shift 2',
+      'Tepat Waktu',
+      'Terlambat (Kali)',
+      'Total Menit Terlambat',
+      'Lupa Check-Out',
+      'Total Jam Kerja',
+      'Lembur ACC (Jam)',
+      'Gaji Pokok (Rp)',
+      'Uang Makan / Transport (Rp)',
+      'Upah Lembur (Rp)',
+      'Potongan Terlambat (Rp)',
+      'Total Gaji Diterima (Rp)'
+    ];
+    lines.push(summaryHeaders.join(';'));
+
+    summaryRows.forEach((s, idx) => {
+      lines.push(
+        [
+          `"${idx + 1}"`,
+          `"${s.staffName}"`,
+          `"${s.role}"`,
+          `"${s.outlets.join(', ') || '-'}"`,
+          `"${s.totalWorkingDays}"`,
+          `"${s.totalSessions}"`,
+          `"${s.shift1Count}"`,
+          `"${s.shift2Count}"`,
+          `"${s.onTimeCount}"`,
+          `"${s.lateCount}"`,
+          `"${s.totalLateMinutes}"`,
+          `"${s.forgotCheckoutCount}"`,
+          `"${formatDurationText(s.totalWorkMinutes)}"`,
+          `"${s.approvedOvertimeHours}"`,
+          `""`,
+          `""`,
+          `""`,
+          `""`,
+          `""`
+        ].join(';')
+      );
+    });
+
+    lines.push('');
+    lines.push('');
+
+    lines.push(`"=== BAGIAN 2: RINCIAN LOG ABSENSI HARIAN ==="`);
+    const detailHeaders = [
+      'Tanggal',
+      'Nama Staf',
+      'Jabatan',
+      'Shift',
+      'Outlet Cabang',
+      'Jam Masuk (WITA)',
+      'Jam Pulang (WITA)',
+      'Durasi Kerja',
+      'Status Kedisiplinan',
+      'Menit Terlambat',
+      'Status Check-Out'
+    ];
+    lines.push(detailHeaders.join(';'));
+
+    filteredAtt.forEach((row) => {
+      const outletName = row.locations?.name ? `Outlet ${row.locations.name}` : '-';
+      const inWita = formatTimeWita(row.clock_in);
+      const outWita = formatTimeWita(row.clock_out);
+      const duration = formatDurationText(getWorkMinutes(row.clock_in, row.clock_out));
+      const evalRes = evaluateAttendanceRecord(row);
+      const shiftLabel =
+        evalRes.effectiveShift === 'SHIFT_2'
+          ? 'Shift 2 (16:00)'
+          : evalRes.effectiveShift === 'FULL_DAY'
+          ? 'Full Day'
+          : 'Shift 1 (09:00)';
+      const statusCheckout = row.clock_out ? 'SELESAI' : 'LUPA / BELUM CHECKOUT';
+
+      lines.push(
+        [
           `"${row.attendance_date}"`,
           `"${row.staff_name}"`,
           `"${row.role || 'Kru'}"`,
@@ -158,89 +447,138 @@ export default function StaffAttendanceExport({ user }: Props) {
           `"${inWita}"`,
           `"${outWita}"`,
           `"${duration}"`,
-          `"${statusSelesai}"`
-        ].join(';');
-      });
+          `"${evalRes.statusLabel}"`,
+          `"${evalRes.lateMinutes}"`,
+          `"${statusCheckout}"`
+        ].join(';')
+      );
+    });
 
-      const csvContent = [headers.join(';'), ...rows].join('\r\n');
-      const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `Histori_Absensi_SDM_${locLabel}_${selectedMonth}.csv`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    } finally {
-      setDownloading(false);
-    }
+    const csvContent = lines.join('\r\n');
+    const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `Rekap_Absensi_${locLabel}_${cutOffRange.startDate}_sd_${cutOffRange.endDate}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   };
+
+  const totalSessions = displayedAttendance.length;
+  const totalUniqueStaff = displayedSummary.length;
+  const totalLateSessions = displayedAttendance.filter((a) => evaluateAttendanceRecord(a).isLate).length;
+  const forgotCheckoutSessions = displayedAttendance.filter((a) => !a.clock_out).length;
 
   return (
     <div className="bg-white rounded-3xl border border-slate-100 p-6 sm:p-8 shadow-xs space-y-6 font-sans">
       {/* Header Widget */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between pb-5 border-b border-slate-100 gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between pb-5 border-b border-slate-100 gap-4">
         <div className="flex items-center gap-3">
           <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center border border-indigo-100 shadow-xs">
             <FileSpreadsheet className="w-6 h-6" />
           </div>
           <div>
-            <h2 className="text-base sm:text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
-              Histori & Unduh Presensi Bulanan SDM
+            <h2 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
+              Rekap Absensi & Penggajian SDM (Cut-Off 26 – 25)
             </h2>
-            <p className="text-xs font-medium text-slate-400">
-              Rekap absensi masuk & pulang seluruh kru outlet untuk arsip HR dan payroll.
+            <p className="text-xs font-medium text-slate-500">
+              Periode Aktif: <b className="text-indigo-700">{cutOffRange.label}</b> • Shift 2 masuk 16:00 (Tol. 15 mnt)
             </p>
           </div>
         </div>
 
-        {/* Tombol Ekspor CSV */}
-        <div className="flex items-center gap-2">
+        {/* Tombol Ekspor CSV Terpisah Per Cabang */}
+        <div className="flex flex-wrap items-center gap-2">
           <button
+            type="button"
             onClick={fetchMonthlyAttendance}
-            className="p-2.5 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-2xl border border-slate-200 transition-all"
+            className="p-2.5 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-2xl border border-slate-200 transition-all cursor-pointer"
             title="Segarkan Data"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
 
+          {perintisLoc && (
+            <button
+              type="button"
+              onClick={() => exportCsvForTarget(String(perintisLoc.id), 'Outlet_Perintis')}
+              disabled={loading}
+              className="px-3.5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-2xl text-xs font-black flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>CSV Perintis</span>
+            </button>
+          )}
+
+          {btpLoc && (
+            <button
+              type="button"
+              onClick={() => exportCsvForTarget(String(btpLoc.id), 'Outlet_BTP')}
+              disabled={loading}
+              className="px-3.5 py-2.5 bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white rounded-2xl text-xs font-black flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>CSV BTP</span>
+            </button>
+          )}
+
           <button
-            onClick={handleDownloadCSV}
-            disabled={downloading || loading || attendanceData.length === 0}
-            className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-2xl text-xs font-black flex items-center gap-2 shadow-sm shadow-emerald-600/20 transition-all shrink-0"
+            type="button"
+            onClick={() => exportCsvForTarget(selectedLoc)}
+            disabled={loading || displayedAttendance.length === 0}
+            className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-2xl text-xs font-black flex items-center gap-2 shadow-sm shadow-emerald-600/20 transition-all cursor-pointer"
           >
             <Download className="w-4 h-4" />
-            <span>{downloading ? 'Mengekspor...' : 'Unduh Rekap Bulanan (.CSV)'}</span>
+            <span>{selectedLoc === 'all' ? 'CSV Semua Cabang' : 'Unduh CSV Terpilih'}</span>
           </button>
         </div>
       </div>
 
-      {/* Filter: Periode Bulan & Outlet */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-xl">
+      {/* Filter: Periode Cut-Off Bulan & Cabang */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
         <div>
           <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
-            <Calendar className="w-3.5 h-3.5 text-slate-400" /> Pilih Periode Bulan
+            <Calendar className="w-3.5 h-3.5 text-slate-400" /> Pilih Bulan Penggajian (Tgl 26 Bulan Lalu – 25 Bulan Ini)
           </label>
-          <input
-            type="month"
-            value={selectedMonth}
-            onChange={(e) => setSelectedMonth(e.target.value)}
-            className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs font-bold text-slate-800 focus:outline-none"
-          />
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => shiftMonth(-1)}
+              className="p-2.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-2xl text-slate-700 cursor-pointer"
+              title="Bulan Sebelumnya"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <input
+              type="month"
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="flex-1 px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs font-black text-slate-800 focus:outline-none cursor-pointer"
+            />
+            <button
+              type="button"
+              onClick={() => shiftMonth(1)}
+              className="p-2.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-2xl text-slate-700 cursor-pointer"
+              title="Bulan Berikutnya"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <div>
           <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
-            <MapPin className="w-3.5 h-3.5 text-slate-400" /> Filter Cabang Outlet
+            <MapPin className="w-3.5 h-3.5 text-slate-400" /> Filter Tampilan Cabang Outlet
           </label>
           <select
             value={selectedLoc}
             onChange={(e) => setSelectedLoc(e.target.value)}
-            className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs font-bold text-slate-800 focus:outline-none"
+            className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs font-bold text-slate-800 focus:outline-none cursor-pointer"
           >
             <option value="all">Semua Cabang Outlet</option>
             {locations.map((loc) => (
-              <option key={loc.id} value={loc.id}>
+              <option key={loc.id} value={String(loc.id)}>
                 Outlet {loc.name}
               </option>
             ))}
@@ -249,110 +587,258 @@ export default function StaffAttendanceExport({ user }: Props) {
       </div>
 
       {/* Kartu Ringkasan Statistik */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="p-4 bg-slate-50 border border-slate-100 rounded-2xl">
           <span className="text-[10px] font-black uppercase text-slate-400 block tracking-wider flex items-center gap-1.5">
-            <Users className="w-3.5 h-3.5" /> Total Kehadiran
+            <Users className="w-3.5 h-3.5" /> Jumlah Kru Aktif
           </span>
           <span className="text-xl font-black text-slate-900 mt-1 block">
-            {totalRecords} <span className="text-xs font-normal text-slate-400">sesi kerja</span>
+            {totalUniqueStaff} <span className="text-xs font-normal text-slate-400">orang</span>
           </span>
-          <span className="text-[10px] text-slate-400">Bulan {selectedMonth}</span>
+          <span className="text-[10px] text-slate-500">{totalSessions} total shift masuk</span>
         </div>
 
         <div className="p-4 bg-emerald-50/50 border border-emerald-100 rounded-2xl">
           <span className="text-[10px] font-black uppercase text-emerald-700 block tracking-wider flex items-center gap-1.5">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Tugas Selesai (Clock-out)
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Tepat Waktu
           </span>
           <span className="text-xl font-black text-emerald-700 mt-1 block">
-            {sudahCheckoutCount} <span className="text-xs font-normal text-emerald-600">sesi</span>
+            {totalSessions - totalLateSessions} <span className="text-xs font-normal text-emerald-600">sesi</span>
           </span>
-          <span className="text-[10px] text-emerald-600">Presensi lengkap</span>
+          <span className="text-[10px] text-emerald-600">S1 ≤ 09:15 • S2 ≤ 16:15</span>
+        </div>
+
+        <div className="p-4 bg-rose-50/50 border border-rose-100 rounded-2xl">
+          <span className="text-[10px] font-black uppercase text-rose-700 block tracking-wider flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 text-rose-600" /> Terlambat
+          </span>
+          <span className="text-xl font-black text-rose-700 mt-1 block">
+            {totalLateSessions} <span className="text-xs font-normal text-rose-600">sesi</span>
+          </span>
+          <span className="text-[10px] text-rose-600">Melewati toleransi 15 mnt</span>
         </div>
 
         <div className="p-4 bg-amber-50/50 border border-amber-100 rounded-2xl">
           <span className="text-[10px] font-black uppercase text-amber-700 block tracking-wider flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5 text-amber-600" /> Belum Check-Out
+            <Clock className="w-3.5 h-3.5 text-amber-600" /> Belum / Lupa Out
           </span>
           <span className="text-xl font-black text-amber-700 mt-1 block">
-            {belumCheckoutCount} <span className="text-xs font-normal text-amber-600">sesi</span>
+            {forgotCheckoutSessions} <span className="text-xs font-normal text-amber-600">sesi</span>
           </span>
-          <span className="text-[10px] text-amber-600">Sesi masih berjalan / terlewat</span>
+          <span className="text-[10px] text-amber-600">Perlu cek jam pulang</span>
         </div>
       </div>
 
-      {/* Tabel Cuplikan Data Presensi */}
-      <div className="border border-slate-100 rounded-2xl overflow-hidden shadow-2xs">
-        <div className="overflow-x-auto max-h-[30rem] overflow-y-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead className="sticky top-0 bg-slate-50/95 border-b border-slate-100 text-[10px] font-black uppercase text-slate-400 tracking-wider backdrop-blur-xs">
-              <tr>
-                <th className="py-3 px-4">Tanggal</th>
-                <th className="py-3 px-4">Nama Staf & Posisi</th>
-                <th className="py-3 px-3">Shift</th>
-                <th className="py-3 px-3">Cabang</th>
-                <th className="py-3 px-3 text-center">Clock-In</th>
-                <th className="py-3 px-3 text-center">Clock-Out</th>
-                <th className="py-3 px-3 text-center">Durasi</th>
-                <th className="py-3 px-4 text-center">Status Selesai</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 font-semibold">
-              {loading ? (
+      {/* Tab Switcher: Rekap Hari Kerja per Kru vs Rincian Harian */}
+      <div className="flex items-center gap-2 bg-slate-50 p-1.5 rounded-2xl border border-slate-100 w-fit">
+        <button
+          type="button"
+          onClick={() => setActiveViewTab('SUMMARY')}
+          className={`px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
+            activeViewTab === 'SUMMARY'
+              ? 'bg-white text-indigo-900 shadow-xs'
+              : 'text-slate-500 hover:text-slate-900'
+          }`}
+        >
+          1. Rekap Total Hari Kerja per Kru ({displayedSummary.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveViewTab('LOGS')}
+          className={`px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
+            activeViewTab === 'LOGS'
+              ? 'bg-white text-indigo-900 shadow-xs'
+              : 'text-slate-500 hover:text-slate-900'
+          }`}
+        >
+          2. Rincian Log Harian ({displayedAttendance.length})
+        </button>
+      </div>
+
+      {/* TABEL TAMPILAN */}
+      {activeViewTab === 'SUMMARY' ? (
+        <div className="border border-slate-100 rounded-2xl overflow-hidden shadow-2xs">
+          <div className="overflow-x-auto max-h-[32rem] overflow-y-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="sticky top-0 bg-slate-50/95 border-b border-slate-100 text-[10px] font-black uppercase text-slate-400 tracking-wider backdrop-blur-xs">
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">
-                    Memuat data presensi bulan {selectedMonth}...
-                  </td>
+                  <th className="py-3 px-4">Nama Kru & Jabatan</th>
+                  <th className="py-3 px-3">Outlet Tugas</th>
+                  <th className="py-3 px-3 text-center bg-indigo-50/60 text-indigo-900">Total Hari Kerja</th>
+                  <th className="py-3 px-3 text-center">Shift 1 / Shift 2</th>
+                  <th className="py-3 px-3 text-center">Tepat / Telat</th>
+                  <th className="py-3 px-3 text-center">Total Telat</th>
+                  <th className="py-3 px-3 text-center">Lembur ACC</th>
+                  <th className="py-3 px-4 text-center">Total Jam Kerja</th>
                 </tr>
-              ) : attendanceData.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">
-                    Belum ada data presensi pada bulan {selectedMonth}.
-                  </td>
-                </tr>
-              ) : (
-                attendanceData.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="py-2.5 px-4 font-bold text-slate-800">
-                      {item.attendance_date}
-                    </td>
-                    <td className="py-2.5 px-4">
-                      <div className="font-extrabold text-slate-900">{item.staff_name}</div>
-                      <div className="text-[10px] text-slate-400 uppercase">{item.role || 'Kru'}</div>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-600">
-                        {item.shift === 'SHIFT_2' ? 'Shift 2' : item.shift === 'FULL_DAY' ? 'Full Day' : 'Shift 1'}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-600">
-                      {item.locations?.name ? `Outlet ${item.locations.name}` : '-'}
-                    </td>
-                    <td className="py-2.5 px-3 text-center font-black text-indigo-700">
-                      {formatTimeWita(item.clock_in)}
-                    </td>
-                    <td className="py-2.5 px-3 text-center font-black text-slate-700">
-                      {formatTimeWita(item.clock_out)}
-                    </td>
-                    <td className="py-2.5 px-3 text-center font-bold text-slate-500">
-                      {getWorkDuration(item.clock_in, item.clock_out)}
-                    </td>
-                    <td className="py-2.5 px-4 text-center">
-                      <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-black ${
-                        item.clock_out 
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' 
-                          : 'bg-amber-50 text-amber-700 border border-amber-200'
-                      }`}>
-                        {item.clock_out ? '✓ Selesai' : 'Aktif (Belum Out)'}
-                      </span>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-semibold">
+                {loading ? (
+                  <tr>
+                    <td colSpan={8} className="py-12 text-center text-slate-400">
+                      Menghitung rekap hari kerja periode {cutOffRange.label}...
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : displayedSummary.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-12 text-center text-slate-400">
+                      Belum ada data presensi pada periode {cutOffRange.label}.
+                    </td>
+                  </tr>
+                ) : (
+                  displayedSummary.map((row) => (
+                    <tr key={row.staffKey} className="hover:bg-slate-50/60 transition-colors">
+                      <td className="py-3 px-4">
+                        <div className="font-extrabold text-slate-900">{row.staffName}</div>
+                        <div className="text-[10px] text-slate-400 uppercase">{row.role}</div>
+                      </td>
+                      <td className="py-3 px-3 text-slate-600 text-[11px]">
+                        {row.outlets.join(', ') || '-'}
+                      </td>
+                      <td className="py-3 px-3 text-center bg-indigo-50/30">
+                        <span className="text-sm font-black text-indigo-900">
+                          {row.totalWorkingDays} Hari
+                        </span>
+                        <span className="block text-[10px] text-indigo-500">
+                          ({row.totalSessions} shift)
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 text-center text-slate-700">
+                        <span className="font-bold">{row.shift1Count} S1</span> •{' '}
+                        <span className="font-bold text-indigo-700">{row.shift2Count} S2</span>
+                      </td>
+                      <td className="py-3 px-3 text-center">
+                        <span className="text-emerald-700 font-bold">{row.onTimeCount} Pas</span> •{' '}
+                        <span className={row.lateCount > 0 ? 'text-rose-600 font-black' : 'text-slate-400'}>
+                          {row.lateCount} Telat
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 text-center">
+                        {row.totalLateMinutes > 0 ? (
+                          <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 font-black text-[11px]">
+                            {row.totalLateMinutes} mnt
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">0 mnt</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-center">
+                        {row.approvedOvertimeHours > 0 ? (
+                          <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 font-black text-[11px]">
+                            +{row.approvedOvertimeHours} Jam
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-center font-bold text-slate-700">
+                        {formatDurationText(row.totalWorkMinutes)}
+                        {row.forgotCheckoutCount > 0 && (
+                          <span className="block text-[9px] text-amber-600 font-bold">
+                            ({row.forgotCheckoutCount}x lupa out)
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="border border-slate-100 rounded-2xl overflow-hidden shadow-2xs">
+          <div className="overflow-x-auto max-h-[32rem] overflow-y-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="sticky top-0 bg-slate-50/95 border-b border-slate-100 text-[10px] font-black uppercase text-slate-400 tracking-wider backdrop-blur-xs">
+                <tr>
+                  <th className="py-3 px-4">Tanggal</th>
+                  <th className="py-3 px-4">Nama Staf & Posisi</th>
+                  <th className="py-3 px-3">Shift</th>
+                  <th className="py-3 px-3">Cabang</th>
+                  <th className="py-3 px-3 text-center">Clock-In</th>
+                  <th className="py-3 px-3 text-center">Clock-Out</th>
+                  <th className="py-3 px-3 text-center">Durasi</th>
+                  <th className="py-3 px-4 text-center">Kedisiplinan</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-semibold">
+                {loading ? (
+                  <tr>
+                    <td colSpan={8} className="py-12 text-center text-slate-400">
+                      Memuat log presensi periode {cutOffRange.label}...
+                    </td>
+                  </tr>
+                ) : displayedAttendance.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-12 text-center text-slate-400">
+                      Belum ada data presensi pada periode {cutOffRange.label}.
+                    </td>
+                  </tr>
+                ) : (
+                  displayedAttendance.map((item) => {
+                    const evalRes = evaluateAttendanceRecord(item);
+                    return (
+                      <tr key={item.id} className="hover:bg-slate-50/60 transition-colors">
+                        <td className="py-2.5 px-4 font-bold text-slate-800">
+                          {item.attendance_date}
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <div className="font-extrabold text-slate-900">{item.staff_name}</div>
+                          <div className="text-[10px] text-slate-400 uppercase">{item.role || 'Kru'}</div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                              evalRes.effectiveShift === 'SHIFT_2'
+                                ? 'bg-indigo-50 text-indigo-700'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {evalRes.effectiveShift === 'SHIFT_2'
+                              ? 'Shift 2'
+                              : evalRes.effectiveShift === 'FULL_DAY'
+                              ? 'Full Day'
+                              : 'Shift 1'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600">
+                          {item.locations?.name ? `Outlet ${item.locations.name}` : '-'}
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-black text-indigo-700">
+                          {formatTimeWita(item.clock_in)}
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-black text-slate-700">
+                          {formatTimeWita(item.clock_out)}
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-bold text-slate-500">
+                          {formatDurationText(getWorkMinutes(item.clock_in, item.clock_out))}
+                        </td>
+                        <td className="py-2.5 px-4 text-center">
+                          <span
+                            className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-black ${
+                              evalRes.isLate
+                                ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            }`}
+                          >
+                            {evalRes.statusLabel}
+                          </span>
+                          {!item.clock_out && (
+                            <span className="block text-[9px] text-amber-600 font-bold mt-0.5">
+                              Belum Check-Out
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

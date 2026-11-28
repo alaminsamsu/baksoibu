@@ -8,16 +8,13 @@ import {
   LogOut, 
   CheckCircle2, 
   AlertCircle, 
-  Navigation,
   Camera,
   X,
-  RotateCw,
   Sparkles,
   PlusCircle,
   ShieldCheck,
   Send,
-  RefreshCw,
-  Calendar
+  RefreshCw
 } from 'lucide-react';
 
 interface Props {
@@ -40,6 +37,18 @@ interface OvertimeItem {
 
 export default function StaffAttendanceWidget({ currentUser, locationId }: Props) {
   const activeLocationId = locationId || currentUser?.location_id;
+
+  const getAutoShiftByWitaTime = (): 'SHIFT_1' | 'SHIFT_2' => {
+    const witaHour = parseInt(
+      new Intl.DateTimeFormat('id-ID', {
+        timeZone: 'Asia/Makassar',
+        hour: 'numeric',
+        hour12: false
+      }).format(new Date()),
+      10
+    );
+    return witaHour >= 14 ? 'SHIFT_2' : 'SHIFT_1';
+  };
   
   const [staffOptions, setStaffOptions] = useState<any[]>([]);
   const [selectedStaffNickname, setSelectedStaffNickname] = useState('');
@@ -47,19 +56,16 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
 
   const [activeAttendance, setActiveAttendance] = useState<any | null>(null);
   const [isSessionExpired, setIsSessionExpired] = useState(false);
-  const [shift, setShift] = useState<'SHIFT_1' | 'SHIFT_2' | 'FULL_DAY'>('SHIFT_1');
+  const [shift, setShift] = useState<'SHIFT_1' | 'SHIFT_2' | 'FULL_DAY'>(getAutoShiftByWitaTime());
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   
-  // State untuk Menampung Quote Motivasi Acak saat Check-In
   const [motivationQuote, setMotivationQuote] = useState<string | null>(null);
 
-  // State Modal Kamera Selfie
   const [showCamera, setShowCamera] = useState(false);
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  // State Lembur (Overtime)
   const [overtimeRequests, setOvertimeRequests] = useState<OvertimeItem[]>([]);
   const [loadingOvertime, setLoadingOvertime] = useState(false);
   const [showOvertimeModal, setShowOvertimeModal] = useState(false);
@@ -109,7 +115,8 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
     if (attendanceDate < todayStr) return true;
     const now = new Date();
     const witaHour = parseInt(
-      new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Makassar', hour: 'numeric', hour12: false }).format(now)
+      new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Makassar', hour: 'numeric', hour12: false }).format(now),
+      10
     );
     return witaHour >= 1 && witaHour < 6;
   };
@@ -135,6 +142,7 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
         if (checkIsPast1AM(session.attendance_date)) {
           setActiveAttendance(null);
           setIsSessionExpired(true);
+          setShift(getAutoShiftByWitaTime());
           return;
         }
         setActiveAttendance(session);
@@ -154,6 +162,7 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
         setActiveAttendance(todaySession[0]);
       } else {
         setActiveAttendance(null);
+        setShift(getAutoShiftByWitaTime());
       }
       setIsSessionExpired(false);
     } catch (e) {
@@ -161,7 +170,6 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
     }
   };
 
-  // Ambil Data Antrean Lembur Hari Ini
   const fetchOvertimeRequests = async () => {
     if (!activeLocationId) return;
     setLoadingOvertime(true);
@@ -192,6 +200,7 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
     setSelectedStaffNickname(nick);
     const profile = staffOptions.find((s) => s.nickname === nick);
     setActiveStaffProfile(profile || null);
+    setShift(getAutoShiftByWitaTime());
     checkTodayAttendance(nick);
     setMessage(null);
     setMotivationQuote(null);
@@ -221,12 +230,17 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
     });
   };
 
-  // Buka Akses Kamera Depan
   const startCamera = async () => {
     if (!selectedStaffNickname) {
       setMessage({ text: 'Pilih nama panggilan Anda terlebih dahulu!', type: 'error' });
       return;
     }
+
+    const detectedShift = getAutoShiftByWitaTime();
+    if (detectedShift === 'SHIFT_2' && shift === 'SHIFT_1') {
+      setShift('SHIFT_2');
+    }
+
     setShowCamera(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -243,7 +257,6 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
     }
   };
 
-  // Matikan Akses Kamera
   const stopCamera = () => {
     if (cameraStream) {
       cameraStream.getTracks().forEach((track) => track.stop());
@@ -252,7 +265,6 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
     setShowCamera(false);
   };
 
-  // Jepret & Kompresi Foto (Maks 30-50 KB)
   const captureAndCompressPhoto = (): Promise<Blob> => {
     return new Promise((resolve, reject) => {
       if (!videoRef.current) return reject(new Error('Kamera tidak aktif'));
@@ -282,11 +294,13 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
     try {
       if (!activeLocationId) throw new Error('Lokasi tugas outlet belum terdeteksi.');
 
+      const finalShift = getAutoShiftByWitaTime() === 'SHIFT_2' && shift === 'SHIFT_1' ? 'SHIFT_2' : shift;
+
       const photoBlob = await captureAndCompressPhoto();
       stopCamera();
 
       const fileName = `${todayStr}_${selectedStaffNickname}_${Date.now()}.jpg`;
-      const { data: uploadData, error: uploadErr } = await supabase.storage
+      const { error: uploadErr } = await supabase.storage
         .from('attendance-photos')
         .upload(fileName, photoBlob, { contentType: 'image/jpeg' });
 
@@ -304,7 +318,7 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
         role: activeStaffProfile?.role || currentUser?.role || 'CREW',
         location_id: activeLocationId,
         attendance_date: todayStr,
-        shift,
+        shift: finalShift,
         clock_in: new Date().toISOString(),
         clock_in_lat: coords.lat !== 0 ? coords.lat : null,
         clock_in_lng: coords.lng !== 0 ? coords.lng : null,
@@ -319,14 +333,16 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
 
       if (error) throw error;
       setActiveAttendance(data);
+      setShift(finalShift);
       setIsSessionExpired(false);
 
       const randomQuote = getRandomCheckInQuote();
       setMotivationQuote(randomQuote);
 
       const hasGps = coords.lat !== 0;
+      const shiftText = finalShift === 'SHIFT_2' ? 'Shift 2' : 'Shift 1';
       setMessage({
-        text: `Berhasil Check-In pada ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WITA.${hasGps ? ' (GPS Terverifikasi)' : ''} Foto selfie tervalidasi.`,
+        text: `Berhasil Check-In (${shiftText}) pada ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WITA.${hasGps ? ' (GPS Terverifikasi)' : ''}`,
         type: 'success',
       });
     } catch (err: any) {
@@ -381,7 +397,6 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
     }
   };
 
-  // Kirim Pengajuan Lembur
   const handleSubmitOvertime = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStaffNickname) {
@@ -426,7 +441,6 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
     }
   };
 
-  // Keputusan ACC / Tolak Lembur oleh Leader
   const handleDecision = async (id: string, decision: 'APPROVED' | 'REJECTED') => {
     try {
       const decider = selectedStaffNickname || currentUser?.active_staff_name || currentUser?.username || 'Leader';
@@ -508,7 +522,6 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
         </div>
       )}
 
-      {/* KARTU QUOTE MOTIVASI RANDOM SAAT CHECK-IN BERHASIL */}
       {motivationQuote && (
         <div className="p-4 rounded-2xl bg-gradient-to-br from-amber-50 to-orange-50/80 border border-amber-200/80 text-center space-y-1.5 animate-in fade-in zoom-in-95 duration-200">
           <div className="flex items-center justify-center gap-1.5 text-amber-700 font-black text-[10px] tracking-wider uppercase">
@@ -521,7 +534,6 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
         </div>
       )}
 
-      {/* DROPDOWN NAMA */}
       <div className="bg-slate-50 p-3.5 rounded-2xl space-y-2 border border-slate-100">
         <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider">
           Pilih Nama Panggilan Anda
@@ -543,6 +555,9 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
           <div className="pt-2 border-t border-slate-200/60 flex items-center justify-between text-xs font-bold">
             <span className="text-[10px] text-slate-400 uppercase">Status Tugas:</span>
             <div className="flex items-center gap-2">
+              <span className="text-[10px] font-black text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md uppercase">
+                {activeAttendance.shift === 'SHIFT_2' ? 'Shift 2' : 'Shift 1'}
+              </span>
               <span className="text-[10px] font-black text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-md uppercase">
                 In: {new Date(activeAttendance.clock_in).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
               </span>
@@ -556,7 +571,6 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
         )}
       </div>
 
-      {/* TOMBOL AKSI PRESENSI */}
       {!activeAttendance ? (
         <button
           onClick={startCamera}
@@ -564,7 +578,11 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
           className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-black text-xs rounded-xl shadow-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
         >
           <Camera className="w-4 h-4" />
-          <span>{loading ? 'Menyimpan Presensi...' : 'Check-In Masuk (Selfie)'}</span>
+          <span>
+            {loading
+              ? 'Menyimpan Presensi...'
+              : `Check-In Masuk ${shift === 'SHIFT_2' ? 'Shift 2' : 'Shift 1'} (Selfie)`}
+          </span>
         </button>
       ) : !activeAttendance.clock_out ? (
         <button
@@ -582,7 +600,7 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
         </div>
       )}
 
-      {/* 2. BAGIAN PENGAJUAN & ACC LEMBUR KRU */}
+      {/* PENGAJUAN & ACC LEMBUR KRU */}
       <div className="pt-2 border-t border-slate-100 space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -619,7 +637,6 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
           </div>
         </div>
 
-        {/* List Pengajuan Lembur Hari Ini */}
         <div className="space-y-2">
           {loadingOvertime ? (
             <div className="text-center py-3 text-[11px] text-slate-400 font-bold">
@@ -670,7 +687,6 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
                   </p>
                 )}
 
-                {/* Tombol Keputusan Khusus Leader */}
                 {isLeader && req.status === 'PENDING' && (
                   <div className="pt-1 flex items-center justify-end gap-1.5">
                     <button
@@ -702,7 +718,9 @@ export default function StaffAttendanceWidget({ currentUser, locationId }: Props
           <div className="bg-white rounded-3xl p-5 max-w-sm w-full space-y-4 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between">
               <div>
-                <h4 className="text-xs font-black text-slate-900 uppercase">Selfie Hadir Tugas</h4>
+                <h4 className="text-xs font-black text-slate-900 uppercase">
+                  Selfie Hadir ({shift === 'SHIFT_2' ? 'Shift 2' : 'Shift 1'})
+                </h4>
                 <p className="text-[10px] text-slate-400 font-medium">Pastikan wajah terlihat jelas di kamera</p>
               </div>
               <button 
