@@ -229,7 +229,7 @@ export default function LiveExecutiveSummary() {
     }
   };
 
-  // Evaluasi shift (>= 13:00 = Shift 2), keterlambatan (S1 09:00 +15m, S2 16:00 +15m), & status check-out
+  // Evaluasi shift (>= 13:00 = Shift 2), keterlambatan (S1 08:00 +15m, S2 16:00 +15m), & status check-out
   const evaluateAttendanceStatus = (item: any) => {
     const timeInfo = getWitaHourMinute(item.clock_in);
     let effectiveShift: 'SHIFT_1' | 'SHIFT_2' | 'FULL_DAY' =
@@ -239,7 +239,7 @@ export default function LiveExecutiveSummary() {
       effectiveShift = 'SHIFT_2';
     }
 
-    const scheduledStart = effectiveShift === 'SHIFT_2' ? 16 * 60 : 9 * 60;
+    const scheduledStart = effectiveShift === 'SHIFT_2' ? 16 * 60 : 8 * 60;
     const toleranceLimit = scheduledStart + 15;
     let isLate = false;
     let lateMinutes = 0;
@@ -672,7 +672,7 @@ export default function LiveExecutiveSummary() {
       lines.push(`"REKAP PRESENSI & PENGGAJIAN SDM BAKSO IBU"`);
       lines.push(`"Lokasi Outlet";"${locLabel.replace(/_/g, ' ')}"`);
       lines.push(`"Periode Cut-Off";"${cutOffLabel} (${startDate} s/d ${endDate})"`);
-      lines.push(`"Aturan Shift";"Shift 1 (< 13:00): Masuk 09:00 (Tol 15m) | Shift 2 (>= 13:00): Masuk 16:00 (Tol 15m)"`);
+      lines.push(`"Aturan Shift";"Shift 1 (< 13:00): Masuk 08:00 (Tol 15m) | Shift 2 (>= 13:00): Masuk 16:00 (Tol 15m)"`);
       lines.push('');
 
       // BAGIAN 1: RINGKASAN TOTAL HARI KERJA PER KARYAWAN
@@ -918,7 +918,7 @@ export default function LiveExecutiveSummary() {
                 Administrasi & Presensi SDM
               </h2>
               <p className="text-xs font-medium text-slate-500">
-                Cut-Off Payroll: <b className="text-indigo-700">{cutOffRange.label}</b> • Shift 2 (≥13:00, masuk 16:00)
+                Cut-Off Payroll: <b className="text-indigo-700">{cutOffRange.label}</b> • Shift 1 (08:00) • Shift 2 (≥13:00, masuk 16:00)
               </p>
             </div>
           </div>
