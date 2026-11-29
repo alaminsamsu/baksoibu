@@ -229,17 +229,45 @@ export default function LiveExecutiveSummary() {
     }
   };
 
-  // Evaluasi shift (>= 13:00 = Shift 2), keterlambatan (S1 08:00 +15m, S2 16:00 +15m), & status check-out
+  // Evaluasi jadwal & keterlambatan per peran:
+  // - LEADER: masuk 12:00 – 20:00 (tol. 15 mnt -> 12:15)
+  // - HR: masuk 09:00 – 17:00 (tol. 15 mnt -> 09:15)
+  // - Kru lainnya: Shift 1 (< 13:00, masuk 08:00 +15m) | Shift 2 (>= 13:00, masuk 16:00 +15m)
   const evaluateAttendanceStatus = (item: any) => {
     const timeInfo = getWitaHourMinute(item.clock_in);
-    let effectiveShift: 'SHIFT_1' | 'SHIFT_2' | 'FULL_DAY' =
-      item.shift === 'SHIFT_2' ? 'SHIFT_2' : item.shift === 'FULL_DAY' ? 'FULL_DAY' : 'SHIFT_1';
+    const roleUpper = (item.role || '').toUpperCase();
+    const isLeaderRole = roleUpper.includes('LEADER');
+    const isHrRole = roleUpper === 'HR' || roleUpper.includes('HRD') || roleUpper.includes('HUMAN RESOURCE');
 
-    if (timeInfo && timeInfo.hour >= 13 && effectiveShift === 'SHIFT_1') {
-      effectiveShift = 'SHIFT_2';
+    let effectiveShift: 'SHIFT_1' | 'SHIFT_2' | 'FULL_DAY' | 'LEADER_SHIFT' | 'HR_SHIFT' =
+      item.shift === 'SHIFT_2' ? 'SHIFT_2' : item.shift === 'FULL_DAY' ? 'FULL_DAY' : 'SHIFT_1';
+    let scheduledStart = 8 * 60;
+    let shiftLabel = 'Shift 1';
+
+    if (isLeaderRole) {
+      effectiveShift = 'LEADER_SHIFT';
+      scheduledStart = 12 * 60;
+      shiftLabel = 'Leader (12:00–20:00)';
+    } else if (isHrRole) {
+      effectiveShift = 'HR_SHIFT';
+      scheduledStart = 9 * 60;
+      shiftLabel = 'HR (09:00–17:00)';
+    } else {
+      if (timeInfo && timeInfo.hour >= 13 && effectiveShift === 'SHIFT_1') {
+        effectiveShift = 'SHIFT_2';
+      }
+      if (effectiveShift === 'SHIFT_2') {
+        scheduledStart = 16 * 60;
+        shiftLabel = 'Shift 2';
+      } else if (effectiveShift === 'FULL_DAY') {
+        scheduledStart = 8 * 60;
+        shiftLabel = 'Full Day';
+      } else {
+        scheduledStart = 8 * 60;
+        shiftLabel = 'Shift 1';
+      }
     }
 
-    const scheduledStart = effectiveShift === 'SHIFT_2' ? 16 * 60 : 8 * 60;
     const toleranceLimit = scheduledStart + 15;
     let isLate = false;
     let lateMinutes = 0;
@@ -264,6 +292,7 @@ export default function LiveExecutiveSummary() {
       const mins = diffMins % 60;
       return {
         effectiveShift,
+        shiftLabel,
         isLate,
         lateMinutes,
         punctualityLabel,
@@ -288,6 +317,7 @@ export default function LiveExecutiveSummary() {
       const defaultDuration = effectiveShift === 'FULL_DAY' ? '12 Jam (Standar)' : '8 Jam (Standar)';
       return {
         effectiveShift,
+        shiftLabel,
         isLate,
         lateMinutes,
         punctualityLabel,
@@ -301,6 +331,7 @@ export default function LiveExecutiveSummary() {
 
     return {
       effectiveShift,
+      shiftLabel,
       isLate,
       lateMinutes,
       punctualityLabel,
@@ -484,7 +515,7 @@ export default function LiveExecutiveSummary() {
         'Nama Pegawai',
         'Peran / Jabatan',
         'Lokasi Outlet',
-        'Shift',
+        'Shift / Jadwal',
         'Jam Masuk (Check-In)',
         'Jam Pulang (Check-Out)',
         'Durasi Kerja',
@@ -497,7 +528,6 @@ export default function LiveExecutiveSummary() {
       const rows = attendances.map((item) => {
         const evaluated = evaluateAttendanceStatus(item);
         const checkIn = formatTimeWita(item.clock_in);
-        const shiftLabel = evaluated.effectiveShift === 'SHIFT_2' ? 'Shift 2' : evaluated.effectiveShift === 'FULL_DAY' ? 'Full Day' : 'Shift 1';
         const locName = getLocationName(item);
         const gpsStatus = (item.clock_in_lat && item.clock_in_lng) ? 'YA (TERVERIFIKASI)' : 'TIDAK';
         const photo = item.photo_url || '-';
@@ -507,7 +537,7 @@ export default function LiveExecutiveSummary() {
           `"${item.staff_name}"`,
           `"${item.role || 'CREW'}"`,
           `"${locName !== '-' ? cleanLocationName(locName) : '-'}"`,
-          `"${shiftLabel}"`,
+          `"${evaluated.shiftLabel}"`,
           `"${checkIn}"`,
           `"${evaluated.checkOutDisplay}"`,
           `"${evaluated.durationDisplay}"`,
@@ -642,8 +672,11 @@ export default function LiveExecutiveSummary() {
         if (cleanLoc !== '-') st.outlets.add(cleanLoc);
         st.totalSessions += 1;
 
-        if (evaluated.effectiveShift === 'SHIFT_2') st.shift2Count += 1;
-        else st.shift1Count += 1;
+        if (evaluated.effectiveShift === 'SHIFT_2') {
+          st.shift2Count += 1;
+        } else if (evaluated.effectiveShift === 'SHIFT_1' || evaluated.effectiveShift === 'FULL_DAY') {
+          st.shift1Count += 1;
+        }
 
         if (evaluated.isLate) {
           st.lateCount += 1;
@@ -672,7 +705,7 @@ export default function LiveExecutiveSummary() {
       lines.push(`"REKAP PRESENSI & PENGGAJIAN SDM BAKSO IBU"`);
       lines.push(`"Lokasi Outlet";"${locLabel.replace(/_/g, ' ')}"`);
       lines.push(`"Periode Cut-Off";"${cutOffLabel} (${startDate} s/d ${endDate})"`);
-      lines.push(`"Aturan Shift";"Shift 1 (< 13:00): Masuk 08:00 (Tol 15m) | Shift 2 (>= 13:00): Masuk 16:00 (Tol 15m)"`);
+      lines.push(`"Aturan Jam Masuk";"Kru S1 (<13:00): 08:00 | Kru S2 (>=13:00): 16:00 | Leader: 12:00-20:00 | HR: 09:00-17:00 (Tol. 15 mnt)"`);
       lines.push('');
 
       // BAGIAN 1: RINGKASAN TOTAL HARI KERJA PER KARYAWAN
@@ -733,9 +766,15 @@ export default function LiveExecutiveSummary() {
       lines.push(`"=== BAGIAN 2: DETAIL KEHADIRAN HARIAN PER KARYAWAN ==="`);
 
       sortedStaffList.forEach((st, sIdx) => {
+        const isSpecialSchedule =
+          st.role.toUpperCase().includes('LEADER') || st.role.toUpperCase() === 'HR';
+        const breakdownNote = isSpecialSchedule
+          ? `Jadwal Khusus ${st.role.toUpperCase()}, ${st.lateCount}x Terlambat`
+          : `${st.shift1Count} Shift 1, ${st.shift2Count} Shift 2, ${st.lateCount}x Terlambat`;
+
         lines.push('');
         lines.push(
-          `"${sIdx + 1}. ${st.staffName.toUpperCase()} (${st.role}) - Total Hadir: ${st.uniqueDates.size} Hari (${st.shift1Count} Shift 1, ${st.shift2Count} Shift 2, ${st.lateCount}x Terlambat)"`
+          `"${sIdx + 1}. ${st.staffName.toUpperCase()} (${st.role}) - Total Hadir: ${st.uniqueDates.size} Hari (${breakdownNote})"`
         );
 
         const detailHeaders = [
@@ -743,7 +782,7 @@ export default function LiveExecutiveSummary() {
           'Tanggal Presensi',
           'Hari',
           'Lokasi Outlet',
-          'Shift',
+          'Shift / Jadwal',
           'Jam Masuk (Check-In)',
           'Jam Pulang (Check-Out)',
           'Durasi Kerja',
@@ -763,12 +802,6 @@ export default function LiveExecutiveSummary() {
         sortedLogs.forEach((item, dIdx) => {
           const evaluated = item._evaluated;
           const checkIn = formatTimeWita(item.clock_in);
-          const shiftLabel =
-            evaluated.effectiveShift === 'SHIFT_2'
-              ? 'Shift 2'
-              : evaluated.effectiveShift === 'FULL_DAY'
-              ? 'Full Day'
-              : 'Shift 1';
           const gpsStatus = item.clock_in_lat && item.clock_in_lng ? 'YA' : 'TIDAK';
           const photo = item.photo_url || '-';
           const dayName = new Intl.DateTimeFormat('id-ID', { weekday: 'long' }).format(
@@ -781,7 +814,7 @@ export default function LiveExecutiveSummary() {
               `"${item.attendance_date}"`,
               `"${dayName}"`,
               `"${item._cleanLoc}"`,
-              `"${shiftLabel}"`,
+              `"${evaluated.shiftLabel}"`,
               `"${checkIn}"`,
               `"${evaluated.checkOutDisplay}"`,
               `"${evaluated.durationDisplay}"`,
@@ -918,7 +951,7 @@ export default function LiveExecutiveSummary() {
                 Administrasi & Presensi SDM
               </h2>
               <p className="text-xs font-medium text-slate-500">
-                Cut-Off Payroll: <b className="text-indigo-700">{cutOffRange.label}</b> • Shift 1 (08:00) • Shift 2 (≥13:00, masuk 16:00)
+                Cut-Off: <b className="text-indigo-700">{cutOffRange.label}</b> • S1 (08:00) • S2 (≥13:00, 16:00) • Leader (12:00) • HR (09:00)
               </p>
             </div>
           </div>
@@ -1080,7 +1113,7 @@ export default function LiveExecutiveSummary() {
                       <th className="py-3 px-4">NAMA PEGAWAI</th>
                       <th className="py-3 px-3">PERAN</th>
                       <th className="py-3 px-3">LOKASI OUTLET</th>
-                      <th className="py-3 px-3">SHIFT</th>
+                      <th className="py-3 px-3">SHIFT / JADWAL</th>
                       <th className="py-3 px-3 text-emerald-600 font-black">CHECK-IN</th>
                       <th className="py-3 px-3 text-rose-500 font-black">CHECK-OUT</th>
                       <th className="py-3 px-3 text-center">TITIK GPS</th>
@@ -1144,7 +1177,7 @@ export default function LiveExecutiveSummary() {
                               {locName !== '-' ? cleanLocationName(locName) : '-'}
                             </td>
                             <td className="py-3 px-3 font-bold text-indigo-700">
-                              {evaluated.effectiveShift}
+                              {evaluated.shiftLabel}
                             </td>
                             <td className="py-3 px-3">
                               <span className="font-black text-emerald-600 block">{inTime}</span>
