@@ -7,7 +7,9 @@ import {
   RefreshCw, 
   Download, 
   MapPin, 
-  Layers 
+  FileSpreadsheet,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 
 interface Props {
@@ -34,10 +36,16 @@ const CATEGORY_ORDER = [
 ];
 
 export default function StockUsageAnalytics({ user, defaultLocationId, hideLocationFilter }: Props) {
+  const currentMonthWita = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' })
+    .format(new Date())
+    .slice(0, 7);
+
   const [daysRange, setDaysRange] = useState<number>(7);
+  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthWita);
   const [locations, setLocations] = useState<any[]>([]);
   const [selectedLocation, setSelectedLocation] = useState<string>('all');
   const [loading, setLoading] = useState<boolean>(true);
+  const [downloadingMonthly, setDownloadingMonthly] = useState<boolean>(false);
   const [usageRows, setUsageRows] = useState<ItemUsageRow[]>([]);
   const [dateColumns, setDateColumns] = useState<string[]>([]);
   const [activeDaysCount, setActiveDaysCount] = useState<number>(1);
@@ -57,6 +65,32 @@ export default function StockUsageAnalytics({ user, defaultLocationId, hideLocat
   const cleanName = (name?: string) => {
     return (name || '').trim().toUpperCase().replace(/\s+/g, ' ');
   };
+
+  const shiftMonth = (delta: number) => {
+    const [year, month] = selectedMonth.split('-').map(Number);
+    const d = new Date(year, month - 1 + delta, 1);
+    setSelectedMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  };
+
+  const monthlyRangeInfo = useMemo(() => {
+    const [year, month] = selectedMonth.split('-').map(Number);
+    const lastDay = new Date(year, month, 0).getDate();
+    const dates: string[] = [];
+    for (let d = 1; d <= lastDay; d++) {
+      dates.push(`${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+    }
+    const monthLabel = new Intl.DateTimeFormat('id-ID', {
+      month: 'long',
+      year: 'numeric'
+    }).format(new Date(`${selectedMonth}-01T00:00:00`));
+
+    return {
+      startDate: dates[0],
+      endDate: dates[dates.length - 1],
+      dates,
+      monthLabel
+    };
+  }, [selectedMonth]);
 
   const normalizeCategory = (rawCat?: string, itemName?: string) => {
     const cat = (rawCat || '').trim();
@@ -214,7 +248,6 @@ export default function StockUsageAnalytics({ user, defaultLocationId, hideLocat
         const used = Number(row.terpakai || 0);
 
         if (itemMap[cName].dailyUsage[date] !== undefined) {
-          // Bulatkan penjumlahan ke 1 desimal untuk mencegah bug desimal JS
           itemMap[cName].dailyUsage[date] = Math.round((itemMap[cName].dailyUsage[date] + used) * 10) / 10;
         }
 
@@ -280,8 +313,15 @@ export default function StockUsageAnalytics({ user, defaultLocationId, hideLocat
     return dStr;
   };
 
+  // Download Rekap Rentang Hari (7 / 14 / 30 Hari)
   const handleExportCSV = () => {
     if (usageRows.length === 0) return;
+
+    const locLabel =
+      selectedLocation === 'all'
+        ? 'Semua_Outlet'
+        : `Outlet_${(locations.find((l) => String(l.id) === String(selectedLocation))?.name || 'Cabang').replace(/\s+/g, '_')}`;
+
     const headers = [
       'Kategori',
       'Nama Bahan Baku',
@@ -308,15 +348,222 @@ export default function StockUsageAnalytics({ user, defaultLocationId, hideLocat
       });
     });
 
-    const csvContent = [headers.join(';'), ...rows].join('\r\n');
+    const csvContent = 'sep=;\r\n' + [headers.join(';'), ...rows].join('\r\n');
     const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `Laporan_Konsumsi_Harian_${daysRange}Hari.csv`;
+    link.download = `Laporan_Konsumsi_${locLabel}_${daysRange}Hari.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+  };
+
+  // Download Rekap Bulanan (Tanggal 1 s/d Akhir Bulan Terpilih)
+  const handleExportMonthlyCSV = async () => {
+    setDownloadingMonthly(true);
+    try {
+      const { startDate, endDate, dates, monthLabel } = monthlyRangeInfo;
+
+      const { data: masterItems } = await supabase
+        .from('items')
+        .select('name, category, uom')
+        .order('name');
+
+      let query = supabase
+        .from('daily_closings')
+        .select('item_name, closing_date, terpakai, remaining_stock, unit, location_id')
+        .gte('closing_date', startDate)
+        .lte('closing_date', endDate)
+        .order('closing_date', { ascending: true });
+
+      if (selectedLocation !== 'all') {
+        query = query.eq('location_id', selectedLocation);
+      }
+
+      const { data: closingData, error } = await query;
+      if (error) throw error;
+
+      if (!closingData || closingData.length === 0) {
+        alert(`Tidak ada rekaman pemakaian bahan baku pada bulan ${monthLabel}.`);
+        return;
+      }
+
+      const recordedDates = new Set<string>();
+      closingData.forEach((c) => {
+        if (c.closing_date && Number(c.terpakai || 0) >= 0) {
+          recordedDates.add(c.closing_date);
+        }
+      });
+      const effectiveActiveDays = Math.max(1, recordedDates.size);
+
+      const itemMap: Record<string, ItemUsageRow & { activeItemDays: number }> = {};
+
+      (masterItems || []).forEach((item) => {
+        const cName = cleanName(item.name);
+        itemMap[cName] = {
+          itemName: cName,
+          category: normalizeCategory(item.category, item.name),
+          unit: item.uom || 'Pcs',
+          lastStock: 0,
+          dailyUsage: {},
+          totalUsage: 0,
+          avgUsage: 0,
+          activeItemDays: 0
+        };
+        dates.forEach((d) => {
+          itemMap[cName].dailyUsage[d] = 0;
+        });
+      });
+
+      closingData.forEach((row) => {
+        const cName = cleanName(row.item_name);
+        if (!itemMap[cName]) {
+          itemMap[cName] = {
+            itemName: cName,
+            category: normalizeCategory(undefined, row.item_name),
+            unit: row.unit || 'Pcs',
+            lastStock: 0,
+            dailyUsage: {},
+            totalUsage: 0,
+            avgUsage: 0,
+            activeItemDays: 0
+          };
+          dates.forEach((d) => {
+            itemMap[cName].dailyUsage[d] = 0;
+          });
+        }
+
+        const date = row.closing_date;
+        const used = Number(row.terpakai || 0);
+
+        if (itemMap[cName].dailyUsage[date] !== undefined) {
+          itemMap[cName].dailyUsage[date] = Math.round((itemMap[cName].dailyUsage[date] + used) * 10) / 10;
+        }
+
+        if (row.remaining_stock !== null) {
+          itemMap[cName].lastStock = Math.round(Number(row.remaining_stock || 0) * 10) / 10;
+          itemMap[cName].unit = row.unit || itemMap[cName].unit;
+        }
+      });
+
+      const monthlyRows = Object.values(itemMap).map((row) => {
+        const values = Object.values(row.dailyUsage);
+        const total = values.reduce((sum, v) => sum + v, 0);
+        const cleanTotal = Math.round(total * 10) / 10;
+        const avg = Math.round((cleanTotal / effectiveActiveDays) * 10) / 10;
+        const usedDays = values.filter((v) => v > 0).length;
+
+        return {
+          ...row,
+          totalUsage: cleanTotal,
+          avgUsage: avg,
+          activeItemDays: usedDays
+        };
+      });
+
+      const groups: Record<string, typeof monthlyRows> = {
+        'Bahan Utama & Dapur': [],
+        'Kondimen & Pelengkap': [],
+        'Minuman & Es': [],
+        'Kemasan & Operasional': [],
+      };
+
+      monthlyRows.forEach((row) => {
+        const cat = groups[row.category] ? row.category : 'Bahan Utama & Dapur';
+        groups[cat].push(row);
+      });
+
+      const locLabel =
+        selectedLocation === 'all'
+          ? 'Semua_Outlet'
+          : `Outlet_${(locations.find((l) => String(l.id) === String(selectedLocation))?.name || 'Cabang').replace(/\s+/g, '_')}`;
+
+      const lines: string[] = [];
+      lines.push(`"LAPORAN BULANAN PEMAKAIAN BAHAN BAKU"`);
+      lines.push(`"Lokasi Outlet";"${locLabel.replace(/_/g, ' ')}"`);
+      lines.push(`"Periode Bulan";"${monthLabel} (${startDate} s/d ${endDate})"`);
+      lines.push(`"Total Hari Closing Aktif";"${effectiveActiveDays} Hari"`);
+      lines.push('');
+
+      // BAGIAN 1: RINGKASAN TOTAL PEMAKAIAN BULANAN PER BAHAN BAKU
+      lines.push(`"=== BAGIAN 1: RINGKASAN TOTAL PEMAKAIAN BULANAN ==="`);
+      const summaryHeaders = [
+        'No',
+        'Kategori',
+        'Nama Bahan Baku',
+        'Satuan',
+        'Hari Pemakaian (>0)',
+        'Total Terpakai 1 Bulan',
+        'Rata-rata / Hari Closing',
+        'Sisa Fisik Akhir Bulan'
+      ];
+      lines.push(summaryHeaders.join(';'));
+
+      let counter = 1;
+      CATEGORY_ORDER.forEach((cat) => {
+        const catItems = (groups[cat] || []).sort((a, b) => a.itemName.localeCompare(b.itemName));
+        catItems.forEach((item) => {
+          lines.push(
+            [
+              `"${counter++}"`,
+              `"${cat}"`,
+              `"${item.itemName}"`,
+              `"${item.unit}"`,
+              `"${item.activeItemDays}"`,
+              `"${formatQty(item.totalUsage)}"`,
+              `"${formatQty(item.avgUsage)}"`,
+              `"${formatQty(item.lastStock)}"`
+            ].join(';')
+          );
+        });
+      });
+
+      lines.push('');
+      lines.push('');
+
+      // BAGIAN 2: MATRIKS RINCIAN HARIAN TANGGAL 1 S/D AKHIR BULAN
+      lines.push(`"=== BAGIAN 2: RINCIAN PEMAKAIAN HARIAN (${monthLabel.toUpperCase()}) ==="`);
+      const matrixHeaders = [
+        'Kategori',
+        'Nama Bahan Baku',
+        'Satuan',
+        ...dates.map((d) => formatDateHeader(d)),
+        'Total Bulan Ini',
+        'Rata-rata / Hari'
+      ];
+      lines.push(matrixHeaders.join(';'));
+
+      CATEGORY_ORDER.forEach((cat) => {
+        const catItems = (groups[cat] || []).sort((a, b) => a.itemName.localeCompare(b.itemName));
+        catItems.forEach((item) => {
+          lines.push(
+            [
+              `"${cat}"`,
+              `"${item.itemName}"`,
+              `"${item.unit}"`,
+              ...dates.map((d) => formatQty(item.dailyUsage[d] || 0)),
+              `"${formatQty(item.totalUsage)}"`,
+              `"${formatQty(item.avgUsage)}"`
+            ].join(';')
+          );
+        });
+      });
+
+      const csvContent = 'sep=;\r\n' + lines.join('\r\n');
+      const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `Laporan_Pemakaian_Bulanan_${locLabel}_${selectedMonth}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (err: any) {
+      alert(`Gagal mengekspor laporan bulanan: ${err.message}`);
+    } finally {
+      setDownloadingMonthly(false);
+    }
   };
 
   return (
@@ -338,10 +585,10 @@ export default function StockUsageAnalytics({ user, defaultLocationId, hideLocat
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={fetchUsageAnalytics}
-            className="p-2.5 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-xl text-slate-500"
+            className="p-2.5 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-xl text-slate-500 cursor-pointer"
             title="Segarkan Data"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -349,19 +596,29 @@ export default function StockUsageAnalytics({ user, defaultLocationId, hideLocat
 
           <button
             onClick={handleExportCSV}
-            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 transition-all shadow-xs"
+            disabled={usageRows.length === 0}
+            className="px-3.5 py-2 bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white rounded-xl text-xs font-black flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Download Rekap (.CSV)</span>
+            <span>Rekap {daysRange} Hari (.CSV)</span>
+          </button>
+
+          <button
+            onClick={handleExportMonthlyCSV}
+            disabled={downloadingMonthly}
+            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>{downloadingMonthly ? 'Menyiapkan...' : 'Download Bulanan (.CSV)'}</span>
           </button>
         </div>
       </div>
 
       {/* Filter Kontrol */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div>
           <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2">
-            Bentang Waktu
+            Bentang Tabel Harian
           </label>
           <div className="inline-flex p-1 bg-slate-100 rounded-2xl">
             {[7, 14, 30].map((r) => (
@@ -369,7 +626,7 @@ export default function StockUsageAnalytics({ user, defaultLocationId, hideLocat
                 key={r}
                 type="button"
                 onClick={() => setDaysRange(r)}
-                className={`px-4 py-1.5 rounded-xl text-xs font-black transition-all ${
+                className={`px-4 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
                   daysRange === r
                     ? 'bg-indigo-600 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -378,6 +635,36 @@ export default function StockUsageAnalytics({ user, defaultLocationId, hideLocat
                 {r} Hari
               </button>
             ))}
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2">
+            Periode Unduh Bulanan
+          </label>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => shiftMonth(-1)}
+              className="p-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-slate-700 cursor-pointer"
+              title="Bulan Sebelumnya"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <input
+              type="month"
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none cursor-pointer"
+            />
+            <button
+              type="button"
+              onClick={() => shiftMonth(1)}
+              className="p-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-slate-700 cursor-pointer"
+              title="Bulan Berikutnya"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
 
@@ -391,7 +678,7 @@ export default function StockUsageAnalytics({ user, defaultLocationId, hideLocat
               <select
                 value={selectedLocation}
                 onChange={(e) => setSelectedLocation(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none"
+                className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none cursor-pointer"
               >
                 <option value="all">Semua Outlet (Agregat)</option>
                 {locations.map((loc) => (
