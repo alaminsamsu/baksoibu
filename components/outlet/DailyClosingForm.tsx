@@ -12,6 +12,7 @@ interface Props {
 }
 
 interface ClosingItem {
+  item_id: string;
   item_name: string;
   category: string;
   unit: string;
@@ -60,18 +61,10 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
 
   const normalizeUnit = (itemName: string, rawUnit?: string) => {
     const lower = (itemName || '').toLowerCase();
-    if (lower.includes('bihun') || lower.includes('kwetiau') || lower.includes('kwetiaw')) {
-      return 'kg';
-    }
-    if (lower.includes('kecap nasional')) {
-      return 'Liter';
-    }
-    if (lower.includes('air mineral') || lower.includes('air botol')) {
-      return 'Pcs';
-    }
-    if (lower.includes('bumbu kuah')) {
-      return 'Bungkus';
-    }
+    if (lower.includes('bihun') || lower.includes('kwetiau') || lower.includes('kwetiaw')) return 'kg';
+    if (lower.includes('kecap nasional')) return 'Liter';
+    if (lower.includes('air mineral') || lower.includes('air botol')) return 'Pcs';
+    if (lower.includes('bumbu kuah')) return 'Bungkus';
     return rawUnit || 'Pcs';
   };
 
@@ -80,30 +73,17 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
     const name = cleanName(itemName);
 
     if (
-      cat === 'Bahan Utama & Dapur' || 
+      cat === 'Bahan Utama & Dapur' ||
       cat === 'Bahan Dapur & Bumbu' ||
       cat === 'Sayur, Mie & Pelengkap' ||
       cat === 'Bakso & Olahan Frozen' ||
-      name.includes('AYAM') ||
-      name.includes('BUMBU') ||
-      name.includes('MASAKO') ||
-      name.includes('GARAM') ||
-      name.includes('LADAKU') ||
-      name.includes('VITSIN') ||
-      name.includes('MSG') ||
-      name.includes('MINYAK') ||
-      name.includes('TELUR') ||
-      name.includes('BAKSO') ||
-      name.includes('BIHUN') ||
-      name.includes('BAWANG') ||
-      name.includes('BURAS') ||
-      name.includes('CUKA') ||
-      name.includes('TAHU') ||
-      name.includes('DAUN') ||
-      name.includes('JERUK') ||
-      name.includes('KOL') ||
-      name.includes('KACANG') ||
-      name.includes('KERUPUK')
+      name.includes('AYAM') || name.includes('BUMBU') || name.includes('MASAKO') ||
+      name.includes('GARAM') || name.includes('LADAKU') || name.includes('VITSIN') ||
+      name.includes('MSG') || name.includes('MINYAK') || name.includes('TELUR') ||
+      name.includes('BAKSO') || name.includes('BIHUN') || name.includes('BAWANG') ||
+      name.includes('BURAS') || name.includes('CUKA') || name.includes('TAHU') ||
+      name.includes('DAUN') || name.includes('JERUK') || name.includes('KOL') ||
+      name.includes('KACANG') || name.includes('KERUPUK')
     ) {
       return 'Bahan Utama & Dapur';
     }
@@ -117,15 +97,10 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
     }
 
     if (
-      cat === 'Kemasan & Operasional' || 
-      name.includes('SEDOTAN') || 
-      name.includes('PIPET') || 
-      name.includes('TISU') || 
-      name.includes('TISSUE') || 
-      name.includes('PLASTIK') || 
-      name.includes('CUP') || 
-      name.includes('KERTAS') || 
-      name.includes('TALI')
+      cat === 'Kemasan & Operasional' ||
+      name.includes('SEDOTAN') || name.includes('PIPET') || name.includes('TISU') ||
+      name.includes('TISSUE') || name.includes('PLASTIK') || name.includes('CUP') ||
+      name.includes('KERTAS') || name.includes('TALI')
     ) {
       return 'Kemasan & Operasional';
     }
@@ -139,23 +114,44 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
     setMsg(null);
     try {
       const activeDate = closingDate;
-
       const curDateObj = new Date(activeDate + 'T00:00:00');
       const prevDateObj = new Date(curDateObj);
       prevDateObj.setDate(prevDateObj.getDate() - 1);
       const yesterdayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(prevDateObj);
 
-      const { data: masterItems } = await supabase
+      const { data: masterItems, error: itemErr } = await supabase
         .from('items')
-        .select('name, category, uom')
+        .select('id, name, category, uom')
         .order('name');
+      if (itemErr) throw itemErr;
 
-      const { data: yesterdayClosings } = await supabase
+      // Ambil header closing kemarin & hari ini
+      const { data: headers } = await supabase
         .from('daily_closings')
-        .select('item_name, remaining_stock')
+        .select('id, closing_date')
         .eq('location_id', effectiveLocationId)
-        .eq('closing_date', yesterdayStr)
-        .limit(2000);
+        .in('closing_date', [yesterdayStr, activeDate]);
+
+      const yesterdayHeaderIds = (headers || []).filter((h) => h.closing_date === yesterdayStr).map((h) => h.id);
+      const todayHeaderIds = (headers || []).filter((h) => h.closing_date === activeDate).map((h) => h.id);
+
+      let yesterdayItems: any[] = [];
+      if (yesterdayHeaderIds.length > 0) {
+        const { data } = await supabase
+          .from('daily_closing_items')
+          .select('*')
+          .in('closing_id', yesterdayHeaderIds);
+        yesterdayItems = data || [];
+      }
+
+      let todayItems: any[] = [];
+      if (todayHeaderIds.length > 0) {
+        const { data } = await supabase
+          .from('daily_closing_items')
+          .select('*')
+          .in('closing_id', todayHeaderIds);
+        todayItems = data || [];
+      }
 
       const { data: moveData } = await supabase
         .from('stock_movements')
@@ -171,37 +167,29 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
         return dStr === activeDate;
       });
 
-      const { data: savedClosings } = await supabase
-        .from('daily_closings')
-        .select('*')
-        .eq('location_id', effectiveLocationId)
-        .eq('closing_date', activeDate)
-        .limit(2000);
-
       const rows: ClosingItem[] = (masterItems || []).map((m) => {
         const clean = cleanName(m.name);
         const normalizedCat = normalizeCategory(m.category, m.name);
         const unit = normalizeUnit(m.name, m.uom);
 
-        const prev = yesterdayClosings?.find((y) => cleanName(y.item_name) === clean);
+        const prev = yesterdayItems.find((y) => y.item_id === m.id);
         const inc = dateMoves
           .filter((i) => cleanName(i.item_name) === clean)
           .reduce((sum, curr) => sum + Number(curr.quantity || 0), 0);
-        const saved = savedClosings?.find((t) => cleanName(t.item_name) === clean);
+        const saved = todayItems.find((t) => t.item_id === m.id);
 
-        const awalVal = round1Dec(prev ? Number(prev.remaining_stock || 0) : 0);
-        const masukVal = round1Dec(inc);
-        const sisaVal = saved !== undefined ? round1Dec(Number(saved.remaining_stock || 0)).toString() : '0';
-        const wasteVal = saved !== undefined ? round1Dec(Number(saved.waste_qty || 0)).toString() : '0';
+        const prevClosingQty = prev ? Number(prev.closing_qty ?? prev.remaining_stock ?? 0) : 0;
+        const savedClosingQty = saved ? Number(saved.closing_qty ?? saved.remaining_stock ?? 0) : 0;
 
         return {
+          item_id: m.id,
           item_name: clean,
           category: normalizedCat,
-          unit: unit,
-          stok_awal: awalVal,
-          stok_masuk: masukVal,
-          sisa_fisik: sisaVal,
-          waste: wasteVal,
+          unit,
+          stok_awal: round1Dec(prevClosingQty),
+          stok_masuk: round1Dec(inc),
+          sisa_fisik: saved !== undefined ? round1Dec(savedClosingQty).toString() : '0',
+          waste: saved !== undefined ? round1Dec(Number(saved.waste_qty || 0)).toString() : '0',
         };
       });
 
@@ -226,12 +214,7 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
 
   const handleFocus = (itemName: string, field: 'sisa_fisik' | 'waste') => {
     setItems((prev) =>
-      prev.map((item) => {
-        if (item.item_name === itemName && item[field] === '0') {
-          return { ...item, [field]: '' };
-        }
-        return item;
-      })
+      prev.map((item) => (item.item_name === itemName && item[field] === '0' ? { ...item, [field]: '' } : item))
     );
   };
 
@@ -239,13 +222,9 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
     setItems((prev) =>
       prev.map((item) => {
         if (item.item_name === itemName) {
-          if (item[field] === '') {
-            return { ...item, [field]: '0' };
-          }
+          if (item[field] === '') return { ...item, [field]: '0' };
           const numVal = parseFloat(String(item[field]));
-          if (!isNaN(numVal)) {
-            return { ...item, [field]: round1Dec(numVal).toString() };
-          }
+          if (!isNaN(numVal)) return { ...item, [field]: round1Dec(numVal).toString() };
         }
         return item;
       })
@@ -255,12 +234,7 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
   const handleSetCurrentTabZero = () => {
     const targetNames = new Set(filteredItems.map((i) => i.item_name));
     setItems((prev) =>
-      prev.map((item) => {
-        if (targetNames.has(item.item_name)) {
-          return { ...item, sisa_fisik: '0', waste: '0' };
-        }
-        return item;
-      })
+      prev.map((item) => (targetNames.has(item.item_name) ? { ...item, sisa_fisik: '0', waste: '0' } : item))
     );
   };
 
@@ -273,65 +247,97 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
       const targetItemsToSave = selectedCategory === 'Semua' ? items : filteredItems;
       const nowIso = new Date().toISOString();
 
-      const payloads = targetItemsToSave.map((row) => {
+      // 1. Cari atau buat 1 header sesi closing di daily_closings
+      const { data: existingHeaders, error: fetchHeaderErr } = await supabase
+        .from('daily_closings')
+        .select('id')
+        .eq('location_id', effectiveLocationId)
+        .eq('closing_date', activeDate)
+        .limit(1);
+
+      if (fetchHeaderErr) throw fetchHeaderErr;
+
+      let closingId = existingHeaders?.[0]?.id;
+
+      if (!closingId) {
+        const { data: insertedHeader, error: insertHeaderErr } = await supabase
+          .from('daily_closings')
+          .insert([{
+            location_id: effectiveLocationId,
+            closing_date: activeDate,
+            status: 'submitted'
+          }])
+          .select('id')
+          .single();
+
+        if (insertHeaderErr) throw insertHeaderErr;
+        closingId = insertedHeader.id;
+      } else {
+        await supabase
+          .from('daily_closings')
+          .update({ status: 'submitted' })
+          .eq('id', closingId);
+      }
+
+      // 2. Hapus item lama pada sesi ini untuk item yang sedang disimpan agar tidak duplikat, lalu insert baru
+      const itemIdsToSave = targetItemsToSave.map((r) => r.item_id);
+      await supabase
+        .from('daily_closing_items')
+        .delete()
+        .eq('closing_id', closingId)
+        .in('item_id', itemIdsToSave);
+
+      const itemPayloads = targetItemsToSave.map((row) => {
         const fisik = round1Dec(row.sisa_fisik === '' ? 0 : Number(row.sisa_fisik));
         const waste = round1Dec(row.waste === '' ? 0 : Number(row.waste));
         const awal = round1Dec(Number(row.stok_awal || 0));
         const masuk = round1Dec(Number(row.stok_masuk || 0));
-        const totalModal = round1Dec(awal + masuk);
-        const terpakai = round1Dec(Math.max(0, totalModal - fisik - waste));
-        const unit = normalizeUnit(row.item_name, row.unit);
+        const usedQty = round1Dec(Math.max(0, awal + masuk - fisik - waste));
 
         return {
-          location_id: effectiveLocationId,
-          closing_date: activeDate,
-          item_name: row.item_name,
-          category: row.category,
-          stok_awal: awal,
-          stok_masuk: masuk,
-          terpakai: terpakai,
+          closing_id: closingId,
+          item_id: row.item_id,
+          opening_qty: awal,
+          in_qty: masuk,
           waste_qty: waste,
-          remaining_stock: fisik,
-          unit: unit,
-          reported_by: effectiveStaffName,
-          is_locked: false,
-          created_at: nowIso,
+          closing_qty: fisik,
+          used_qty: usedQty
         };
       });
 
-      const { error: closingError } = await supabase
-        .from('daily_closings')
-        .upsert(payloads, { onConflict: 'location_id,closing_date,item_name' });
+      const { error: detailError } = await supabase
+        .from('daily_closing_items')
+        .insert(itemPayloads);
 
-      if (closingError) throw closingError;
+      if (detailError) throw detailError;
 
-      const branchPayloads = payloads.map((p) => ({
-        location_id: p.location_id,
-        item_name: p.item_name,
-        remaining_stock: p.remaining_stock,
-        unit: p.unit,
-        category: p.category,
+      // 3. Sinkronkan ke branch_stocks
+      const branchPayloads = targetItemsToSave.map((row) => ({
+        location_id: effectiveLocationId,
+        item_name: row.item_name,
+        remaining_stock: round1Dec(row.sisa_fisik === '' ? 0 : Number(row.sisa_fisik)),
+        unit: normalizeUnit(row.item_name, row.unit),
+        category: row.category,
         last_updated: nowIso,
         last_updated_by: effectiveStaffName,
       }));
 
-      const { error: stockError } = await supabase
+      await supabase
         .from('branch_stocks')
         .upsert(branchPayloads, { onConflict: 'location_id,item_name' });
 
-      if (stockError) {
-        console.warn('Peringatan update branch_stocks:', stockError.message);
-      }
-
       setMsg({
-        text: `Berhasil disimpan oleh ${effectiveStaffName} untuk closing tanggal ${activeDate}! (${payloads.length} item diperbarui)`,
+        text: `Berhasil disimpan oleh ${effectiveStaffName} untuk closing tanggal ${activeDate}! (${itemPayloads.length} item diperbarui)`,
         type: 'success',
       });
 
       await loadData();
     } catch (err: any) {
       console.error('Gagal simpan closing:', err);
-      setMsg({ text: `Gagal simpan: ${err.message}`, type: 'error' });
+      setMsg({
+        text: `Gagal simpan: ${err.message} (Pastikan RLS policy daily_closing_items mengizinkan INSERT/DELETE atau kolom sesuai)`,
+        type: 'error'
+      });
     } finally {
       setSaving(false);
     }
