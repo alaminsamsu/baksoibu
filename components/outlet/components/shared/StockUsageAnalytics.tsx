@@ -173,7 +173,7 @@ export default function StockUsageAnalytics({ user, defaultLocationId, hideLocat
     if (headerIds.length > 0) {
       const { data: details, error: dErr } = await supabase
         .from('daily_closing_items')
-        .select('*')
+        .select('closing_id, item_id, opening_qty, in_qty, waste_qty, closing_actual_qty, consumption_qty')
         .in('closing_id', headerIds);
       if (dErr) throw dErr;
       detailRows = details || [];
@@ -233,8 +233,8 @@ export default function StockUsageAnalytics({ user, defaultLocationId, hideLocat
 
         const cName = cleanName(meta.name);
         const date = h.closing_date;
-        const used = Number(row.used_qty ?? row.terpakai ?? 0);
-        const closingStock = Number(row.closing_qty ?? row.remaining_stock ?? 0);
+        const used = Number(row.consumption_qty ?? 0);
+        const closingStock = Number(row.closing_actual_qty ?? 0);
 
         if (itemMap[cName] && itemMap[cName].dailyUsage[date] !== undefined) {
           itemMap[cName].dailyUsage[date] = Math.round((itemMap[cName].dailyUsage[date] + used) * 10) / 10;
@@ -380,8 +380,8 @@ export default function StockUsageAnalytics({ user, defaultLocationId, hideLocat
 
         const cName = cleanName(meta.name);
         const date = h.closing_date;
-        const used = Number(row.used_qty ?? row.terpakai ?? 0);
-        const closingStock = Number(row.closing_qty ?? row.remaining_stock ?? 0);
+        const used = Number(row.consumption_qty ?? 0);
+        const closingStock = Number(row.closing_actual_qty ?? 0);
 
         if (itemMap[cName] && itemMap[cName].dailyUsage[date] !== undefined) {
           itemMap[cName].dailyUsage[date] = Math.round((itemMap[cName].dailyUsage[date] + used) * 10) / 10;

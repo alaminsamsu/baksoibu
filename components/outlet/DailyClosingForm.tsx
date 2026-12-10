@@ -125,7 +125,6 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
         .order('name');
       if (itemErr) throw itemErr;
 
-      // Ambil header closing kemarin & hari ini
       const { data: headers } = await supabase
         .from('daily_closings')
         .select('id, closing_date')
@@ -139,7 +138,7 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
       if (yesterdayHeaderIds.length > 0) {
         const { data } = await supabase
           .from('daily_closing_items')
-          .select('*')
+          .select('item_id, closing_actual_qty')
           .in('closing_id', yesterdayHeaderIds);
         yesterdayItems = data || [];
       }
@@ -148,7 +147,7 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
       if (todayHeaderIds.length > 0) {
         const { data } = await supabase
           .from('daily_closing_items')
-          .select('*')
+          .select('item_id, closing_actual_qty, waste_qty')
           .in('closing_id', todayHeaderIds);
         todayItems = data || [];
       }
@@ -178,17 +177,14 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
           .reduce((sum, curr) => sum + Number(curr.quantity || 0), 0);
         const saved = todayItems.find((t) => t.item_id === m.id);
 
-        const prevClosingQty = prev ? Number(prev.closing_qty ?? prev.remaining_stock ?? 0) : 0;
-        const savedClosingQty = saved ? Number(saved.closing_qty ?? saved.remaining_stock ?? 0) : 0;
-
         return {
           item_id: m.id,
           item_name: clean,
           category: normalizedCat,
           unit,
-          stok_awal: round1Dec(prevClosingQty),
+          stok_awal: round1Dec(prev ? Number(prev.closing_actual_qty || 0) : 0),
           stok_masuk: round1Dec(inc),
-          sisa_fisik: saved !== undefined ? round1Dec(savedClosingQty).toString() : '0',
+          sisa_fisik: saved !== undefined ? round1Dec(Number(saved.closing_actual_qty || 0)).toString() : '0',
           waste: saved !== undefined ? round1Dec(Number(saved.waste_qty || 0)).toString() : '0',
         };
       });
@@ -279,7 +275,7 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
           .eq('id', closingId);
       }
 
-      // 2. Hapus item lama pada sesi ini untuk item yang sedang disimpan agar tidak duplikat, lalu insert baru
+      // 2. Hapus rincian item lama pada sesi ini untuk item yang disimpan agar tidak duplikat, lalu insert baru
       const itemIdsToSave = targetItemsToSave.map((r) => r.item_id);
       await supabase
         .from('daily_closing_items')
@@ -292,7 +288,7 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
         const waste = round1Dec(row.waste === '' ? 0 : Number(row.waste));
         const awal = round1Dec(Number(row.stok_awal || 0));
         const masuk = round1Dec(Number(row.stok_masuk || 0));
-        const usedQty = round1Dec(Math.max(0, awal + masuk - fisik - waste));
+        const consumption = round1Dec(Math.max(0, awal + masuk - fisik - waste));
 
         return {
           closing_id: closingId,
@@ -300,8 +296,8 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
           opening_qty: awal,
           in_qty: masuk,
           waste_qty: waste,
-          closing_qty: fisik,
-          used_qty: usedQty
+          closing_actual_qty: fisik,
+          consumption_qty: consumption
         };
       });
 
@@ -311,7 +307,7 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
 
       if (detailError) throw detailError;
 
-      // 3. Sinkronkan ke branch_stocks
+      // 3. Sinkronkan stok akhir ke branch_stocks
       const branchPayloads = targetItemsToSave.map((row) => ({
         location_id: effectiveLocationId,
         item_name: row.item_name,
@@ -335,7 +331,7 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
     } catch (err: any) {
       console.error('Gagal simpan closing:', err);
       setMsg({
-        text: `Gagal simpan: ${err.message} (Pastikan RLS policy daily_closing_items mengizinkan INSERT/DELETE atau kolom sesuai)`,
+        text: `Gagal simpan: ${err.message}`,
         type: 'error'
       });
     } finally {
