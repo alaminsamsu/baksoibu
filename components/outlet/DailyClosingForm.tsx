@@ -243,7 +243,7 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
       const targetItemsToSave = selectedCategory === 'Semua' ? items : filteredItems;
       const nowIso = new Date().toISOString();
 
-      // 1. Cari atau buat 1 header sesi closing di daily_closings
+      // 1. Cari atau buat 1 header sesi closing di daily_closings (status menggunakan nilai valid enum: 'draft')
       const { data: existingHeaders, error: fetchHeaderErr } = await supabase
         .from('daily_closings')
         .select('id')
@@ -261,18 +261,13 @@ export default function DailyClosingForm({ user, onBack, locationId: propLocId, 
           .insert([{
             location_id: effectiveLocationId,
             closing_date: activeDate,
-            status: 'submitted'
+            status: 'draft'
           }])
           .select('id')
           .single();
 
         if (insertHeaderErr) throw insertHeaderErr;
         closingId = insertedHeader.id;
-      } else {
-        await supabase
-          .from('daily_closings')
-          .update({ status: 'submitted' })
-          .eq('id', closingId);
       }
 
       // 2. Hapus rincian item lama pada sesi ini untuk item yang disimpan agar tidak duplikat, lalu insert baru
