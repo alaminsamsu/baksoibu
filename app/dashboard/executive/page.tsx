@@ -82,12 +82,11 @@ export default function ExecutiveOwnerDashboard() {
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [locations, setLocations] = useState<any[]>([]);
   
+  // Tab Navigasi Executive: overview | pnl | hq_expenses | konsumsi | hr | stok | panduan
   const [activeTab, setActiveTab] = useState<'overview' | 'pnl' | 'hq_expenses' | 'konsumsi' | 'hr' | 'stok' | 'panduan'>('overview');
   
   const [filterMode, setFilterMode] = useState<'today' | 'weekly' | 'monthly' | 'custom'>('today');
-  const [customDate, setCustomDate] = useState<string>(() => {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(new Date());
-  });
+  const [customDate, setCustomDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [selectedLocation, setSelectedLocation] = useState<string>('all');
   
   const [settlements, setSettlements] = useState<SettlementRecord[]>([]);
@@ -121,29 +120,18 @@ export default function ExecutiveOwnerDashboard() {
       const { data: locs } = await supabase.from('locations').select('*').order('name');
       if (locs) setLocations(locs);
 
-      const locNameMap: Record<string, string> = {};
-      (locs || []).forEach((l) => {
-        locNameMap[String(l.id)] = l.name;
-      });
-
-      const { data: masterItems } = await supabase.from('items').select('id, name, uom');
-      const itemMap: Record<string, { name: string; uom: string }> = {};
-      (masterItems || []).forEach((it) => {
-        itemMap[it.id] = { name: it.name, uom: it.uom };
-      });
-
       const today = new Date();
-      let startDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(today);
+      let startDateStr = today.toISOString().split('T')[0];
       let endDateStr = startDateStr;
 
       if (filterMode === 'weekly') {
         const past7 = new Date();
         past7.setDate(today.getDate() - 7);
-        startDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(past7);
+        startDateStr = past7.toISOString().split('T')[0];
       } else if (filterMode === 'monthly') {
         const past30 = new Date();
         past30.setDate(today.getDate() - 30);
-        startDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(past30);
+        startDateStr = past30.toISOString().split('T')[0];
       } else if (filterMode === 'custom') {
         startDateStr = customDate;
         endDateStr = customDate;
@@ -162,54 +150,17 @@ export default function ExecutiveOwnerDashboard() {
       const { data: sData } = await sQuery;
       if (sData) setSettlements(sData);
 
-      let cHeaderQuery = supabase
+      let cQuery = supabase
         .from('daily_closings')
-        .select('id, location_id, closing_date, created_at')
+        .select('*, locations(name)')
         .gte('closing_date', startDateStr)
         .lte('closing_date', endDateStr);
 
       if (selectedLocation !== 'all') {
-        cHeaderQuery = cHeaderQuery.eq('location_id', selectedLocation);
+        cQuery = cQuery.eq('location_id', selectedLocation);
       }
-      const { data: cHeaders } = await cHeaderQuery;
-
-      const headerMap: Record<string, { location_id: string; closing_date: string; created_at?: string }> = {};
-      (cHeaders || []).forEach((h) => {
-        headerMap[h.id] = {
-          location_id: String(h.location_id),
-          closing_date: h.closing_date,
-          created_at: h.created_at,
-        };
-      });
-
-      const headerIds = Object.keys(headerMap);
-      if (headerIds.length > 0) {
-        const { data: cDetails } = await supabase
-          .from('daily_closing_items')
-          .select('id, closing_id, item_id, closing_actual_qty, waste_qty')
-          .in('closing_id', headerIds);
-
-        const mappedClosings: ClosingRecord[] = (cDetails || []).map((d) => {
-          const hdr = headerMap[d.closing_id];
-          const meta = itemMap[d.item_id];
-          const locId = hdr?.location_id || '';
-          return {
-            id: d.id,
-            location_id: locId,
-            closing_date: hdr?.closing_date || '',
-            item_name: meta?.name || 'Item',
-            remaining_stock: Number(d.closing_actual_qty || 0),
-            waste_qty: Number(d.waste_qty || 0),
-            unit: meta?.uom || 'Pcs',
-            reported_by: 'Crew Closing',
-            created_at: hdr?.created_at || '',
-            locations: { name: locNameMap[locId] || 'Cabang' },
-          };
-        });
-        setClosings(mappedClosings);
-      } else {
-        setClosings([]);
-      }
+      const { data: cData } = await cQuery;
+      if (cData) setClosings(cData);
 
       const todayWita = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(new Date());
       const { data: attData } = await supabase
@@ -245,9 +196,7 @@ export default function ExecutiveOwnerDashboard() {
     const netCashFlow = totalCashIn - totalExpense;
 
     const totalCashDiff = settlements.reduce((acc, curr) => acc + Number(curr.cash_difference || 0), 0);
-    const totalWasteUnits = Math.round(
-      closings.reduce((acc, curr) => acc + Number(curr.waste_qty || 0), 0) * 10
-    ) / 10;
+    const totalWasteUnits = closings.reduce((acc, curr) => acc + Number(curr.waste_qty || 0), 0);
 
     const targetBase = filterMode === 'weekly' ? DAILY_TARGET_OMSET * 7 : filterMode === 'monthly' ? DAILY_TARGET_OMSET * 30 : DAILY_TARGET_OMSET;
     const targetPercent = Math.min(Math.round((totalOmset / targetBase) * 100), 100);
@@ -312,9 +261,7 @@ export default function ExecutiveOwnerDashboard() {
     closings.forEach((c) => {
       const locName = c.locations?.name || 'Cabang';
       if (compMap[locName]) {
-        compMap[locName].wasteCount = Math.round(
-          (compMap[locName].wasteCount + Number(c.waste_qty || 0)) * 10
-        ) / 10;
+        compMap[locName].wasteCount += Number(c.waste_qty || 0);
       }
     });
 
@@ -433,7 +380,7 @@ export default function ExecutiveOwnerDashboard() {
         Number(s.cash_difference || 0)
       ].join(';'));
 
-      const csvContent = 'sep=;\r\n' + [headers.join(';'), ...rows].join('\r\n');
+      const csvContent = [headers.join(';'), ...rows].join('\r\n');
       const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -466,10 +413,11 @@ export default function ExecutiveOwnerDashboard() {
         </div>
 
         <div className="flex items-center gap-2">
+          {/* TAB BAR UTAMA EXECUTIVE LENGKAP */}
           <div className="flex bg-white p-1 rounded-2xl border border-slate-200/80 shadow-xs text-xs font-bold overflow-x-auto">
             <button
               onClick={() => setActiveTab('overview')}
-              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'overview' ? 'bg-[#ff6f3c] text-white shadow-xs' : 'text-slate-500 hover:text-slate-800'
               }`}
             >
@@ -477,9 +425,10 @@ export default function ExecutiveOwnerDashboard() {
               Executive KPI
             </button>
 
+            {/* TAB BARU 1: LAPORAN PnL EKSEKUTIF */}
             <button
               onClick={() => setActiveTab('pnl')}
-              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'pnl' ? 'bg-emerald-600 text-white shadow-xs' : 'text-emerald-700 hover:text-emerald-900 bg-emerald-50/50'
               }`}
             >
@@ -487,9 +436,10 @@ export default function ExecutiveOwnerDashboard() {
               Laporan PnL
             </button>
 
+            {/* TAB BARU 2: BEBAN HQ & UTILITAS NON-KASIR */}
             <button
               onClick={() => setActiveTab('hq_expenses')}
-              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'hq_expenses' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-800'
               }`}
             >
@@ -499,7 +449,7 @@ export default function ExecutiveOwnerDashboard() {
 
             <button
               onClick={() => setActiveTab('konsumsi')}
-              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'konsumsi' ? 'bg-[#ff6f3c] text-white shadow-xs' : 'text-slate-500 hover:text-slate-800'
               }`}
             >
@@ -509,7 +459,7 @@ export default function ExecutiveOwnerDashboard() {
 
             <button
               onClick={() => setActiveTab('hr')}
-              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'hr' ? 'bg-[#ff6f3c] text-white shadow-xs' : 'text-slate-500 hover:text-slate-800'
               }`}
             >
@@ -519,7 +469,7 @@ export default function ExecutiveOwnerDashboard() {
 
             <button
               onClick={() => setActiveTab('stok')}
-              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'stok' ? 'bg-[#ff6f3c] text-white shadow-xs' : 'text-slate-500 hover:text-slate-800'
               }`}
             >
@@ -529,7 +479,7 @@ export default function ExecutiveOwnerDashboard() {
 
             <button
               onClick={() => setActiveTab('panduan')}
-              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'panduan' ? 'bg-[#ff6f3c] text-white shadow-xs' : 'text-slate-500 hover:text-slate-800'
               }`}
             >
@@ -541,7 +491,7 @@ export default function ExecutiveOwnerDashboard() {
           <button
             onClick={handleLogout}
             title="Keluar"
-            className="w-9 h-9 rounded-2xl bg-white border border-slate-200/80 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-600 flex items-center justify-center transition-all shadow-xs cursor-pointer"
+            className="w-9 h-9 rounded-2xl bg-white border border-slate-200/80 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-600 flex items-center justify-center transition-all shadow-xs"
           >
             <LogOut className="w-4 h-4" />
           </button>
@@ -551,18 +501,21 @@ export default function ExecutiveOwnerDashboard() {
       {/* Main Body */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 space-y-6">
         
+        {/* TAB: LAPORAN PnL BULANAN */}
         {activeTab === 'pnl' && (
           <div>
             <BranchPnLReport />
           </div>
         )}
 
+        {/* TAB: BEBAN HQ & UTILITAS NON-KASIR */}
         {activeTab === 'hq_expenses' && (
           <div>
             <HqExpensesForm />
           </div>
         )}
 
+        {/* TAB: KNOWLEDGE BASE / JOB DESK & SOP */}
         {activeTab === 'panduan' && (
           <div>
             <OperationalKnowledgeBase 
@@ -572,24 +525,28 @@ export default function ExecutiveOwnerDashboard() {
           </div>
         )}
 
+        {/* TAB: POLA KONSUMSI */}
         {activeTab === 'konsumsi' && (
           <div>
             <StockUsageAnalytics user={currentUser} />
           </div>
         )}
 
+        {/* TAB: MONITOR STOK */}
         {activeTab === 'stok' && (
           <div>
             <BranchStockMonitor />
           </div>
         )}
 
+        {/* TAB: LIVE PRESENSI HR */}
         {activeTab === 'hr' && (
           <div className="space-y-6">
             <LiveExecutiveSummary />
           </div>
         )}
 
+        {/* TAB: OVERVIEW UTAMA */}
         {activeTab === 'overview' && (
           <div className="space-y-6">
 
@@ -599,7 +556,7 @@ export default function ExecutiveOwnerDashboard() {
                 <button
                   type="button"
                   onClick={() => setFilterMode('today')}
-                  className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-xl transition-all ${
                     filterMode === 'today' ? 'bg-white text-[#ff6f3c] shadow-xs' : 'text-slate-500'
                   }`}
                 >
@@ -608,7 +565,7 @@ export default function ExecutiveOwnerDashboard() {
                 <button
                   type="button"
                   onClick={() => setFilterMode('weekly')}
-                  className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-xl transition-all ${
                     filterMode === 'weekly' ? 'bg-white text-[#ff6f3c] shadow-xs' : 'text-slate-500'
                   }`}
                 >
@@ -617,7 +574,7 @@ export default function ExecutiveOwnerDashboard() {
                 <button
                   type="button"
                   onClick={() => setFilterMode('monthly')}
-                  className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-xl transition-all ${
                     filterMode === 'monthly' ? 'bg-white text-[#ff6f3c] shadow-xs' : 'text-slate-500'
                   }`}
                 >
@@ -626,7 +583,7 @@ export default function ExecutiveOwnerDashboard() {
                 <button
                   type="button"
                   onClick={() => setFilterMode('custom')}
-                  className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-xl transition-all ${
                     filterMode === 'custom' ? 'bg-white text-[#ff6f3c] shadow-xs' : 'text-slate-500'
                   }`}
                 >
@@ -665,7 +622,7 @@ export default function ExecutiveOwnerDashboard() {
 
                 <button
                   onClick={fetchAllExecutiveData}
-                  className="p-2 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-xl border border-slate-100 transition-colors cursor-pointer"
+                  className="p-2 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-xl border border-slate-100 transition-colors"
                   title="Segarkan Data"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -674,7 +631,7 @@ export default function ExecutiveOwnerDashboard() {
                 <button
                   onClick={handleDownloadReport}
                   disabled={downloading || settlements.length === 0}
-                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black shadow-xs flex items-center gap-1.5 transition-all cursor-pointer"
+                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black shadow-xs flex items-center gap-1.5 transition-all"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>{downloading ? '...' : 'Export CSV'}</span>
@@ -820,7 +777,7 @@ export default function ExecutiveOwnerDashboard() {
                       Rp {kpi.totalNonCashExpense.toLocaleString('id-ID')}
                     </p>
                     <span className="text-[10px] text-slate-400 font-bold mt-1 block">
-                      {nonCashExpenseLogs.length} tagihan • Waste: {kpi.totalWasteUnits} unit
+                      {nonCashExpenseLogs.length} tagihan tercatat
                     </span>
                   </div>
                 </div>
@@ -870,7 +827,7 @@ export default function ExecutiveOwnerDashboard() {
 
                 <button
                   onClick={() => setActiveTab('hr')}
-                  className="w-full mt-3 py-2 bg-slate-50 hover:bg-slate-100 text-indigo-600 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors border border-slate-100 cursor-pointer"
+                  className="w-full mt-3 py-2 bg-slate-50 hover:bg-slate-100 text-indigo-600 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors border border-slate-100"
                 >
                   <span>Lihat Presensi & Foto Selfie Lengkap</span>
                   <ArrowRight className="w-3.5 h-3.5" />
