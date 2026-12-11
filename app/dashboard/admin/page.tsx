@@ -184,7 +184,7 @@ export default function AdminDashboardPage() {
         ].join(';');
       });
 
-      const csvContent = [headers.join(';'), ...rows].join('\r\n');
+      const csvContent = 'sep=;\r\n' + [headers.join(';'), ...rows].join('\r\n');
       const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -206,6 +206,9 @@ export default function AdminDashboardPage() {
     window.print();
   };
 
+  const cleanName = (name?: string) => (name || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  const round1Dec = (num: number) => Math.round((Number(num) || 0) * 10) / 10;
+
   const handleDownloadReport = async () => {
     setDownloadingUsage(true);
     try {
@@ -213,10 +216,14 @@ export default function AdminDashboardPage() {
       const pastDays = periodType === 'weekly' ? 7 : 30;
       const startDate = new Date();
       startDate.setDate(now.getDate() - pastDays);
-      const startDateStr = startDate.toISOString().split('T')[0];
-      const todayStr = now.toISOString().split('T')[0];
+      const startDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(startDate);
+      const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(now);
 
-      const { data: items } = await supabase.from('items').select('name, category, uom');
+      const { data: items } = await supabase.from('items').select('id, name, category, uom');
+      const itemByCleanName: Record<string, { id: string; name: string; category: string; uom: string }> = {};
+      (items || []).forEach((it) => {
+        itemByCleanName[cleanName(it.name)] = it;
+      });
       
       let stockQuery = supabase.from('branch_stocks').select('*, locations(name)');
       if (selectedLoc !== 'all') {
@@ -233,45 +240,87 @@ export default function AdminDashboardPage() {
       }
       const { data: recData } = await recQuery;
 
-      let closingQuery = supabase
+      // 1. Ambil header daily_closings sesuai rentang waktu
+      let headerQuery = supabase
         .from('daily_closings')
-        .select('item_name, remaining_stock, waste_qty, location_id, closing_date')
-        .gte('closing_date', startDateStr);
+        .select('id, location_id, closing_date')
+        .gte('closing_date', startDateStr)
+        .lte('closing_date', todayStr);
       if (selectedLoc !== 'all') {
-        closingQuery = closingQuery.eq('location_id', selectedLoc);
+        headerQuery = headerQuery.eq('location_id', selectedLoc);
       }
-      const { data: closingData } = await closingQuery;
+      const { data: closingHeaders, error: hErr } = await headerQuery;
+      if (hErr) throw hErr;
+
+      const headerMap: Record<string, { location_id: string; closing_date: string }> = {};
+      (closingHeaders || []).forEach((h) => {
+        headerMap[h.id] = { location_id: String(h.location_id), closing_date: h.closing_date };
+      });
+
+      // 2. Ambil detail dari daily_closing_items
+      const headerIds = Object.keys(headerMap);
+      let detailItems: any[] = [];
+      if (headerIds.length > 0) {
+        const { data: details, error: dErr } = await supabase
+          .from('daily_closing_items')
+          .select('closing_id, item_id, opening_qty, in_qty, waste_qty, closing_actual_qty, consumption_qty')
+          .in('closing_id', headerIds);
+        if (dErr) throw dErr;
+        detailItems = details || [];
+      }
 
       const reportRows: any[] = [];
 
       (stocks || []).forEach((s: any) => {
-        const itemIn = (recData || [])
-          .filter((r) => r.location_id === s.location_id && r.item_name === s.item_name)
+        const normName = cleanName(s.item_name);
+        const itemMeta = itemByCleanName[normName];
+
+        const matchedDetails = detailItems.filter((d) => {
+          const hdr = headerMap[d.closing_id];
+          return hdr && String(hdr.location_id) === String(s.location_id) && d.item_id === itemMeta?.id;
+        });
+
+        // Urutkan kronologis dari paling lama ke paling baru
+        const sortedDetails = [...matchedDetails].sort((a, b) => {
+          const dateA = headerMap[a.closing_id]?.closing_date || '';
+          const dateB = headerMap[b.closing_id]?.closing_date || '';
+          return dateA.localeCompare(dateB);
+        });
+
+        const itemInFromRec = (recData || [])
+          .filter((r) => String(r.location_id) === String(s.location_id) && cleanName(r.item_name) === normName)
           .reduce((sum, curr) => sum + Number(curr.quantity || 0), 0);
 
-        const itemWaste = (closingData || [])
-          .filter((c) => c.location_id === s.location_id && c.item_name === s.item_name)
-          .reduce((sum, curr) => sum + Number(curr.waste_qty || 0), 0);
+        const itemInFromClosing = sortedDetails.reduce((sum, curr) => sum + Number(curr.in_qty || 0), 0);
+        const totalMasuk = round1Dec(itemInFromClosing > 0 ? itemInFromClosing : itemInFromRec);
 
-        const latestClosing = (closingData || [])
-          .filter((c) => c.location_id === s.location_id && c.item_name === s.item_name)
-          .sort((a, b) => b.closing_date.localeCompare(a.closing_date))[0];
+        const itemWaste = round1Dec(sortedDetails.reduce((sum, curr) => sum + Number(curr.waste_qty || 0), 0));
+        const totalConsumption = round1Dec(sortedDetails.reduce((sum, curr) => sum + Number(curr.consumption_qty || 0), 0));
 
-        const initialStock = Number(s.initial_stock || 0);
-        const closingStock = latestClosing ? Number(latestClosing.remaining_stock || 0) : Number(s.remaining_stock || 0);
+        const earliestClosing = sortedDetails[0];
+        const latestClosing = sortedDetails[sortedDetails.length - 1];
+
+        const initialStock = round1Dec(
+          earliestClosing ? Number(earliestClosing.opening_qty || 0) : Number(s.initial_stock || 0)
+        );
+        const closingStock = round1Dec(
+          latestClosing ? Number(latestClosing.closing_actual_qty || 0) : Number(s.remaining_stock || 0)
+        );
         
-        const usage = Math.max(0, (initialStock + itemIn) - closingStock - itemWaste);
+        const usage = sortedDetails.length > 0
+          ? totalConsumption
+          : round1Dec(Math.max(0, (initialStock + totalMasuk) - closingStock - itemWaste));
 
         reportRows.push({
           cabang: s.locations?.name || 'Cabang',
           item: s.item_name,
-          kategori: items?.find(i => i.name === s.item_name)?.category || 'Lain-lain',
+          kategori: itemMeta?.category || s.category || 'Lain-lain',
           stokAwal: initialStock,
-          totalMasuk: itemIn,
+          totalMasuk: totalMasuk,
           sisaClosing: closingStock,
           totalWaste: itemWaste,
           totalPemakaian: usage,
-          satuan: s.unit || 'Pcs'
+          satuan: s.unit || itemMeta?.uom || 'Pcs'
         });
       });
 
@@ -287,7 +336,7 @@ export default function AdminDashboardPage() {
         'Satuan'
       ];
 
-      const csvContent = [
+      const csvContent = 'sep=;\r\n' + [
         headers.join(';'),
         ...reportRows.map(r => 
           `"${r.cabang}";"${r.kategori}";"${r.item}";${r.stokAwal};${r.totalMasuk};${r.sisaClosing};${r.totalWaste};${r.totalPemakaian};"${r.satuan}"`
@@ -353,7 +402,7 @@ export default function AdminDashboardPage() {
         <div className="flex items-center gap-1 bg-white px-3 py-1.5 rounded-full shadow-sm shadow-slate-200/60 border border-slate-100 text-xs font-bold text-slate-500 overflow-x-auto">
           <button
             onClick={() => setActiveTab('orders')}
-            className={`px-3.5 py-1 rounded-full transition-all flex items-center gap-1.5 whitespace-nowrap ${
+            className={`px-3.5 py-1 rounded-full transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               activeTab === 'orders' ? 'bg-indigo-600 text-white shadow-sm' : 'hover:text-slate-800'
             }`}
           >
@@ -363,7 +412,7 @@ export default function AdminDashboardPage() {
 
           <button
             onClick={() => setActiveTab('monitor')}
-            className={`px-3.5 py-1 rounded-full transition-all flex items-center gap-1.5 whitespace-nowrap ${
+            className={`px-3.5 py-1 rounded-full transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               activeTab === 'monitor' ? 'bg-indigo-600 text-white shadow-sm' : 'hover:text-slate-800'
             }`}
           >
@@ -373,7 +422,7 @@ export default function AdminDashboardPage() {
 
           <button
             onClick={() => setActiveTab('konsumsi')}
-            className={`px-3.5 py-1 rounded-full transition-all flex items-center gap-1.5 whitespace-nowrap ${
+            className={`px-3.5 py-1 rounded-full transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               activeTab === 'konsumsi' ? 'bg-indigo-600 text-white shadow-sm' : 'hover:text-slate-800'
             }`}
           >
@@ -383,7 +432,7 @@ export default function AdminDashboardPage() {
 
           <button
             onClick={() => setActiveTab('live_hr')}
-            className={`px-3.5 py-1 rounded-full transition-all flex items-center gap-1.5 whitespace-nowrap ${
+            className={`px-3.5 py-1 rounded-full transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               activeTab === 'live_hr' ? 'bg-indigo-600 text-white shadow-sm' : 'hover:text-slate-800'
             }`}
           >
@@ -393,7 +442,7 @@ export default function AdminDashboardPage() {
 
           <button
             onClick={() => setActiveTab('rekap')}
-            className={`px-3.5 py-1 rounded-full transition-all flex items-center gap-1.5 whitespace-nowrap ${
+            className={`px-3.5 py-1 rounded-full transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               activeTab === 'rekap' ? 'bg-indigo-600 text-white shadow-sm' : 'hover:text-slate-800'
             }`}
           >
@@ -415,7 +464,7 @@ export default function AdminDashboardPage() {
           <button
             onClick={handleLogout}
             title="Keluar"
-            className="w-9 h-9 rounded-2xl bg-white border border-slate-200/80 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-600 flex items-center justify-center transition-all shadow-sm"
+            className="w-9 h-9 rounded-2xl bg-white border border-slate-200/80 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-600 flex items-center justify-center transition-all shadow-sm cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
           </button>
@@ -469,7 +518,7 @@ export default function AdminDashboardPage() {
 
                 <button
                   onClick={fetchOrdersAndLocations}
-                  className="p-2 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-xl border border-slate-200"
+                  className="p-2 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-xl border border-slate-200 cursor-pointer"
                   title="Segarkan Data"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -478,7 +527,7 @@ export default function AdminDashboardPage() {
                 <button
                   onClick={handlePrintWorksheet}
                   disabled={filteredOrders.length === 0}
-                  className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all"
+                  className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
                   title="Cetak Lembar Kerja Pasar"
                 >
                   <Printer className="w-3.5 h-3.5" />
@@ -488,7 +537,7 @@ export default function AdminDashboardPage() {
                 <button
                   onClick={handleDownloadOrderCSV}
                   disabled={downloadingOrders || filteredOrders.length === 0}
-                  className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all"
+                  className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>{downloadingOrders ? 'Menyiapkan...' : 'Download (.CSV / Excel)'}</span>
@@ -609,7 +658,7 @@ export default function AdminDashboardPage() {
                                     type="button"
                                     onClick={() => handleDeleteOrder(item.id, item.item_name)}
                                     disabled={deletingId === item.id}
-                                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors disabled:opacity-50"
+                                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
                                     title="Hapus baris belanja ini"
                                   >
                                     <Trash2 className="w-4 h-4" />
@@ -676,7 +725,7 @@ export default function AdminDashboardPage() {
                   <button
                     type="button"
                     onClick={() => setPeriodType('weekly')}
-                    className={`py-3 px-4 rounded-xl text-xs font-extrabold border transition-all ${
+                    className={`py-3 px-4 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
                       periodType === 'weekly'
                         ? 'bg-indigo-600 text-white border-indigo-600 shadow-md shadow-indigo-600/20'
                         : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
@@ -687,7 +736,7 @@ export default function AdminDashboardPage() {
                   <button
                     type="button"
                     onClick={() => setPeriodType('monthly')}
-                    className={`py-3 px-4 rounded-xl text-xs font-extrabold border transition-all ${
+                    className={`py-3 px-4 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
                       periodType === 'monthly'
                         ? 'bg-indigo-600 text-white border-indigo-600 shadow-md shadow-indigo-600/20'
                         : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
@@ -707,7 +756,7 @@ export default function AdminDashboardPage() {
                   <select
                     value={selectedLoc}
                     onChange={(e) => setSelectedLoc(e.target.value)}
-                    className="w-full pl-11 pr-4 py-3 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                    className="w-full pl-11 pr-4 py-3 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 cursor-pointer"
                   >
                     <option value="all">Semua Cabang (Laporan Gabungan)</option>
                     {locations.map((l) => (
@@ -724,18 +773,15 @@ export default function AdminDashboardPage() {
               <button
                 onClick={handleDownloadReport}
                 disabled={downloadingUsage}
-                className="w-full py-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-black rounded-2xl shadow-lg shadow-emerald-600/25 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                className="w-full py-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-black rounded-2xl shadow-lg shadow-emerald-600/25 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
                 <span>
                   {downloadingUsage
-                    ? 'Sedang Menyiapkan & Mengunduh File...'
-                    : `Unduh Rekap ${periodType === 'weekly' ? 'Mingguan' : 'Bulanan'} (.CSV / Excel)`}
+                    ? 'Sedang Menyiapkan & Mengunduh...'
+                    : `Download Rekap Pemakaian (${periodType === 'weekly' ? '7 Hari' : '30 Hari'}) .CSV`}
                 </span>
               </button>
-              <p className="text-center text-[11px] text-slate-400 font-medium mt-3">
-                File .csv dapat langsung dibuka di Microsoft Excel, Apple Numbers, atau diimpor ke Google Sheets.
-              </p>
             </div>
           </div>
         )}
