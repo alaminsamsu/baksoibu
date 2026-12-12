@@ -97,21 +97,22 @@ export default function LoginPage() {
         throw new Error('Silakan masukkan Password / PIN.');
       }
 
-      const { data: user, error } = await supabase
-        .from('users')
-        .select('*')
-        .eq('username', username.trim().toLowerCase())
-        .single();
+      // Fase 0 Tahap B: cek PIN lewat fungsi aman di Supabase.
+      // Tabel `users` (berisi PIN) tidak lagi dibaca langsung dari browser.
+      const { data: loginRows, error } = await supabase.rpc('login_with_pin', {
+        p_username: username.trim().toLowerCase(),
+        p_pin: pinCode.trim(),
+      });
 
-      if (error || !user) {
-        throw new Error(`Akun "${username}" tidak ditemukan.`);
+      if (error) {
+        console.error('login_with_pin error:', error);
+        throw new Error('Gagal terhubung ke server. Cek internet lalu coba lagi.');
       }
 
-      const inputPass = pinCode.trim();
-      const validPass = user.pin_code || user.pin || user.password;
+      const user = Array.isArray(loginRows) ? loginRows[0] : loginRows;
 
-      if (validPass && inputPass !== String(validPass)) {
-        throw new Error('Password / PIN salah.');
+      if (!user) {
+        throw new Error('ID Akun atau Password / PIN salah.');
       }
 
       const targetLocId = user.location_id || selectedLocationId || null;
@@ -123,7 +124,7 @@ export default function LoginPage() {
         active_staff_name: user.username.toUpperCase(),
         role: user.role || activeTab.toUpperCase(),
         location_id: targetLocId,
-        location_name: user.location_name || (activeLoc ? activeLoc.name : 'Pusat')
+        location_name: activeLoc ? activeLoc.name : 'Pusat'
       };
 
       localStorage.setItem('baksoibu_active_staff', JSON.stringify(sessionData));
