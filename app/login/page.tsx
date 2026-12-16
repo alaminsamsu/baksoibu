@@ -20,15 +20,33 @@ import {
 
 type RoleTab = 'outlet' | 'leader' | 'produksi' | 'admin' | 'hr' | 'owner';
 
+// Login lewat server (app/api/auth/login/route.ts), lalu simpan sesi Supabase Auth
+async function signInViaServer(payload: Record<string, string>) {
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json.error || 'Gagal masuk ke sistem.');
+  }
+  const { error } = await supabase.auth.setSession(json.session);
+  if (error) {
+    throw new Error('Gagal menyimpan sesi login. Coba lagi.');
+  }
+  return json as { user: any };
+}
+
 export default function LoginPage() {
   const router = useRouter();
   const [locations, setLocations] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState<RoleTab>('outlet');
 
-  // Form State untuk Tab Outlet (Crew & Kasir - Tanpa Password)
+  // Form State untuk Tab Outlet (Crew & Kasir - akun dan PIN pribadi)
   const [selectedLocationId, setSelectedLocationId] = useState('');
-  const [staffName, setStaffName] = useState('');
-  const [crewRole, setCrewRole] = useState<'CREW' | 'KASIR'>('CREW');
+  const [crewUsername, setCrewUsername] = useState('');
+  const [crewPin, setCrewPin] = useState('');
 
   // Form State untuk Tab Terproteksi Password (Leader, Produksi, Admin, HR, Owner)
   const [username, setUsername] = useState('');
@@ -67,27 +85,52 @@ export default function LoginPage() {
     setErrorMsg(null);
 
     try {
-      // 1. LOGIN CREW & KASIR (OUTLET) - TANPA PASSWORD
+      // 1. LOGIN CREW & KASIR (OUTLET) - ID AKUN + PIN PRIBADI
       if (activeTab === 'outlet') {
-        if (!staffName.trim()) {
-          throw new Error('Silakan isi Nama Petugas.');
+        if (!crewUsername.trim()) {
+          throw new Error('Silakan isi ID Akun Anda.');
         }
-        if (!selectedLocationId) {
-          throw new Error('Silakan pilih cabang outlet.');
+        if (!crewPin.trim()) {
+          throw new Error('Silakan masukkan PIN Anda.');
         }
 
-        const activeLoc = locations.find((l) => l.id === selectedLocationId);
+        const { user } = await signInViaServer({
+          username: crewUsername.trim().toLowerCase(),
+          pin: crewPin.trim(),
+        });
+
+        if (!user.location_id) {
+          await supabase.auth.signOut();
+          throw new Error('Akun Anda belum terhubung ke outlet. Hubungi Leader atau HR.');
+        }
+
+        const activeLoc = locations.find((l) => l.id === user.location_id);
+        const displayName = user.full_name || user.username;
+        // Peran mengikuti jabatan di Database Pegawai.
+        // KASIR tetap 'KASIR' (akses rekap kas seperti sekarang); KITCHEN / RUNNER / CREW tetap 'CREW'.
+        const position = String(user.position || '').toUpperCase();
+        const outletRole = position === 'KASIR' ? 'KASIR' : position === 'LEADER' ? 'LEADER' : 'CREW';
 
         const sessionData = {
-          id: selectedLocationId,
-          username: staffName.trim(),
-          active_staff_name: staffName.trim(),
-          role: crewRole,
-          location_id: selectedLocationId,
-          location_name: activeLoc ? activeLoc.name : 'Outlet Cabang'
+          id: user.location_id, // tetap seperti format lama: id = outlet
+          user_id: user.id,
+          username: displayName,
+          active_staff_name: displayName,
+          role: outletRole,
+          position: position || null,
+          account_role: String(user.role || '').toUpperCase(),
+          location_id: user.location_id,
+          location_name: activeLoc ? activeLoc.name : 'Outlet Cabang',
+          must_change_pin: !!user.must_change_pin
         };
 
         localStorage.setItem('baksoibu_active_staff', JSON.stringify(sessionData));
+        setCrewPin('');
+
+        if (user.must_change_pin) {
+          router.push('/dashboard/ganti-pin');
+          return;
+        }
         router.push('/dashboard/outlet');
         return;
       }
@@ -97,23 +140,11 @@ export default function LoginPage() {
         throw new Error('Silakan masukkan Password / PIN.');
       }
 
-      // Fase 0 Tahap B: cek PIN lewat fungsi aman di Supabase.
-      // Tabel `users` (berisi PIN) tidak lagi dibaca langsung dari browser.
-      const { data: loginRows, error } = await supabase.rpc('login_with_pin', {
-        p_username: username.trim().toLowerCase(),
-        p_pin: pinCode.trim(),
+      // Fase 0B: PIN dicek di server, lalu sesi Supabase Auth disimpan di perangkat.
+      const { user } = await signInViaServer({
+        username: username.trim().toLowerCase(),
+        pin: pinCode.trim(),
       });
-
-      if (error) {
-        console.error('login_with_pin error:', error);
-        throw new Error('Gagal terhubung ke server. Cek internet lalu coba lagi.');
-      }
-
-      const user = Array.isArray(loginRows) ? loginRows[0] : loginRows;
-
-      if (!user) {
-        throw new Error('ID Akun atau Password / PIN salah.');
-      }
 
       const targetLocId = user.location_id || selectedLocationId || null;
       const activeLoc = locations.find((l) => l.id === targetLocId);
@@ -121,21 +152,29 @@ export default function LoginPage() {
       const sessionData = {
         id: user.id,
         username: user.username,
-        active_staff_name: user.username.toUpperCase(),
+        active_staff_name: (user.full_name || user.username).toUpperCase(),
+        user_id: user.id,
         role: user.role || activeTab.toUpperCase(),
         location_id: targetLocId,
-        location_name: activeLoc ? activeLoc.name : 'Pusat'
+        location_name: activeLoc ? activeLoc.name : 'Pusat',
+        must_change_pin: !!user.must_change_pin
       };
 
       localStorage.setItem('baksoibu_active_staff', JSON.stringify(sessionData));
 
+      // Login pertama dengan PIN acak / setelah reset → wajib buat PIN sendiri
+      if (user.must_change_pin) {
+        router.push('/dashboard/ganti-pin');
+        return;
+      }
+
       const userRole = (user.role || activeTab).toUpperCase();
       if (userRole === 'OWNER' || userRole === 'HR') {
         router.push('/dashboard/executive');
-      } else if (userRole === 'ADMIN') {
+      } else if (userRole.startsWith('ADMIN')) {
         router.push('/dashboard/admin');
       } else if (userRole === 'PRODUKSI' || userRole.includes('KITCHEN')) {
-        router.push('/dashboard/produksi');
+        router.push('/dashboard/production');
       } else {
         // LEADER masuk ke outlet dashboard
         router.push('/dashboard/outlet');
@@ -272,41 +311,22 @@ export default function LoginPage() {
           )}
 
           <form onSubmit={handleLogin} className="space-y-4 text-xs font-bold">
-            {/* TAMPILAN KHUSUS OUTLET (CREW & KASIR) - TANPA PASSWORD */}
+            {/* TAMPILAN KHUSUS OUTLET (KASIR, KITCHEN, RUNNER) - ID AKUN + PIN PRIBADI */}
             {activeTab === 'outlet' ? (
               <>
                 <div className="space-y-1.5">
                   <label className="text-[11px] uppercase tracking-wider text-slate-400 font-extrabold block">
-                    PILIH OUTLET
-                  </label>
-                  <div className="relative">
-                    <MapPin className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
-                    <select
-                      value={selectedLocationId}
-                      onChange={(e) => setSelectedLocationId(e.target.value)}
-                      className="w-full pl-10 pr-4 py-2.5 bg-[#f6f8fc] border border-slate-200/60 rounded-xl text-slate-800 font-bold focus:outline-none focus:bg-white focus:border-[#5252ea]"
-                    >
-                      {locations.map((loc) => (
-                        <option key={loc.id} value={loc.id}>
-                          {loc.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-[11px] uppercase tracking-wider text-slate-400 font-extrabold block">
-                    NAMA PETUGAS
+                    ID AKUN
                   </label>
                   <div className="relative">
                     <User className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
                     <input
                       type="text"
                       required
-                      value={staffName}
-                      onChange={(e) => setStaffName(e.target.value)}
-                      placeholder="Masukkan nama Anda (misal: Lisha)"
+                      autoCapitalize="none"
+                      value={crewUsername}
+                      onChange={(e) => setCrewUsername(e.target.value)}
+                      placeholder="ID dari HR (misal: putri.btp)"
                       className="w-full pl-10 pr-4 py-2.5 bg-[#f6f8fc] border border-slate-200/60 rounded-xl text-slate-800 font-bold focus:outline-none focus:bg-white focus:border-[#5252ea]"
                     />
                   </div>
@@ -314,36 +334,22 @@ export default function LoginPage() {
 
                 <div className="space-y-1.5">
                   <label className="text-[11px] uppercase tracking-wider text-slate-400 font-extrabold block">
-                    PERAN TUGAS HARI INI
+                    PIN
                   </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setCrewRole('CREW')}
-                      className={`py-2.5 rounded-xl border flex items-center justify-center gap-1.5 transition-all ${
-                        crewRole === 'CREW'
-                          ? 'bg-[#5252ea] text-white border-[#5252ea] shadow-xs'
-                          : 'bg-[#f6f8fc] text-slate-600 border-slate-200/60 hover:bg-slate-100'
-                      }`}
-                    >
-                      <User className="w-3.5 h-3.5" />
-                      <span>Crew Outlet</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setCrewRole('KASIR')}
-                      className={`py-2.5 rounded-xl border flex items-center justify-center gap-1.5 transition-all ${
-                        crewRole === 'KASIR'
-                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                          : 'bg-[#f6f8fc] text-slate-600 border-slate-200/60 hover:bg-slate-100'
-                      }`}
-                    >
-                      <UserCheck className="w-3.5 h-3.5" />
-                      <span>Kasir (+ Rekap Kas)</span>
-                    </button>
+                  <div className="relative">
+                    <Lock className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
+                    <input
+                      type="password"
+                      required
+                      inputMode="numeric"
+                      value={crewPin}
+                      onChange={(e) => setCrewPin(e.target.value)}
+                      placeholder="••••••"
+                      className="w-full pl-10 pr-4 py-2.5 bg-[#f6f8fc] border border-slate-200/60 rounded-xl text-slate-800 font-bold focus:outline-none focus:bg-white focus:border-[#5252ea]"
+                    />
                   </div>
                 </div>
+
               </>
             ) : (
               /* TAMPILAN TAB LEADER, PRODUKSI, ADMIN, HR, OWNER - WAJIB PASSWORD/PIN */

@@ -21,8 +21,38 @@ import {
   UserX,
   CheckCircle2,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  KeyRound,
+  Copy
 } from 'lucide-react';
+
+interface LoginAccount {
+  id: string;
+  username: string;
+  is_active: boolean;
+  must_change_pin: boolean;
+  staff_profile_id?: string | null;
+}
+
+// Panggil API server dengan sesi login (Fase 0B)
+async function authedFetch(input: string, init: RequestInit = {}) {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new Error('Sesi berakhir. Silakan login ulang.');
+  const res = await fetch(input, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(init.headers || {}),
+    },
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(json.error || 'Permintaan gagal.');
+  return json;
+}
+
+const JABATAN_OPTIONS = ['KASIR', 'KITCHEN', 'RUNNER', 'LEADER', 'HR', 'ADMIN'];
 
 interface StaffProfile {
   id: string;
@@ -75,6 +105,14 @@ export default function LiveExecutiveSummary() {
   const [savingStaff, setSavingStaff] = useState<boolean>(false);
   const [staffMessage, setStaffMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
+  // Akun login per pegawai (Fase 0B)
+  const [accountsByStaff, setAccountsByStaff] = useState<Record<string, LoginAccount>>({});
+  const [canManageAccounts, setCanManageAccounts] = useState<boolean>(false);
+  const [formCreateAccount, setFormCreateAccount] = useState<boolean>(true);
+  const [accountBusyId, setAccountBusyId] = useState<string | null>(null);
+  const [pinResult, setPinResult] = useState<{ name: string; username: string; pin: string } | null>(null);
+  const [pinCopied, setPinCopied] = useState<boolean>(false);
+
   // Periode Cut-Off: Tanggal 26 bulan lalu s/d Tanggal 25 bulan dipilih
   const cutOffRange = useMemo(() => {
     const [year, month] = selectedMonth.split('-').map(Number);
@@ -124,24 +162,77 @@ export default function LiveExecutiveSummary() {
         .select('*')
         .order('nickname', { ascending: true });
 
-      if (!pError && profiles && profiles.length > 0) {
-        setStaffProfiles(profiles);
-      } else {
-        const { data: usersData } = await supabase.from('users').select('*').order('active_staff_name');
-        if (usersData) {
-          const mapped = usersData.map((u: any) => ({
-            id: u.id,
-            full_name: u.username || '',
-            nickname: u.active_staff_name || u.username || '',
-            role: u.role_name || u.role || 'CREW',
-            primary_location_id: u.location_id,
-            is_active: u.is_active !== false
-          }));
-          setStaffProfiles(mapped);
-        }
-      }
+      if (pError) throw pError;
+      setStaffProfiles(profiles || []);
+      await fetchAccounts();
     } catch (err: any) {
       console.error('Gagal mengambil master data pegawai:', err.message);
+    }
+  };
+
+  // Daftar akun login (hanya Owner & HR yang mendapat data; peran lain kolom akun disembunyikan)
+  const fetchAccounts = async () => {
+    try {
+      const json = await authedFetch('/api/accounts');
+      const map: Record<string, LoginAccount> = {};
+      (json.users || []).forEach((u: LoginAccount) => {
+        if (u.staff_profile_id) map[u.staff_profile_id] = u;
+      });
+      setAccountsByStaff(map);
+      setCanManageAccounts(true);
+    } catch {
+      setCanManageAccounts(false);
+    }
+  };
+
+  const showPin = (name: string, username: string, pin: string) => {
+    setPinCopied(false);
+    setPinResult({ name, username, pin });
+  };
+
+  const handleCreateAccount = async (p: StaffProfile) => {
+    if (!confirm(`Buat akun login untuk ${p.full_name}?`)) return;
+    setAccountBusyId(p.id);
+    try {
+      const json = await authedFetch('/api/accounts', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'create_for_staff', staff_profile_id: p.id }),
+      });
+      showPin(p.full_name, json.username, json.pin);
+      await fetchAccounts();
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setAccountBusyId(null);
+    }
+  };
+
+  const handleResetPin = async (p: StaffProfile, acc: LoginAccount) => {
+    if (!confirm(`Reset PIN ${p.full_name}? PIN lama langsung tidak berlaku.`)) return;
+    setAccountBusyId(p.id);
+    try {
+      const json = await authedFetch('/api/accounts', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'reset', user_id: acc.id }),
+      });
+      showPin(p.full_name, json.username, json.pin);
+      await fetchAccounts();
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setAccountBusyId(null);
+    }
+  };
+
+  const syncAccount = async (staffId: string) => {
+    if (!canManageAccounts) return;
+    try {
+      await authedFetch('/api/accounts', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'sync_staff', staff_profile_id: staffId }),
+      });
+    } catch (err: any) {
+      alert('Data pegawai tersimpan, tetapi akun login belum ikut diperbarui: ' + err.message);
     }
   };
 
@@ -384,8 +475,9 @@ export default function LiveExecutiveSummary() {
     setEditingStaffId(null);
     setFormFullName('');
     setFormNickname('');
-    setFormRole('CREW');
+    setFormRole('KASIR');
     setFormIsActive(true);
+    setFormCreateAccount(true);
     if (locations.length > 0) setFormLocationId(String(locations[0].id));
     setStaffMessage(null);
     setShowStaffModal(true);
@@ -414,15 +506,15 @@ export default function LiveExecutiveSummary() {
     if (!confirm(confirmText)) return;
 
     try {
-      await supabase
+      const { error } = await supabase
         .from('staff_profiles')
         .update({ is_active: nextStatus, updated_at: new Date().toISOString() })
         .eq('id', p.id);
+      if (error) throw error;
 
-      await supabase
-        .from('users')
-        .update({ is_active: nextStatus })
-        .ilike('active_staff_name', p.nickname);
+      // Akun login ikut aktif / nonaktif
+      await syncAccount(p.id);
+      await fetchAccounts();
 
       setStaffProfiles((prev) =>
         prev.map((item) => (item.id === p.id ? { ...item, is_active: nextStatus } : item))
@@ -454,17 +546,23 @@ export default function LiveExecutiveSummary() {
       };
 
       if (modalMode === 'create') {
-        const { error } = await supabase.from('staff_profiles').insert([payload]);
-        if (error) {
-          await supabase.from('users').insert([{
-            username: formFullName.trim(),
-            active_staff_name: formNickname.trim().toUpperCase(),
-            role_name: formRole.toUpperCase(),
-            role: formRole.toUpperCase(),
-            location_id: formLocationId || null,
-            is_active: formIsActive,
-            pin: '1234'
-          }]);
+        const { data: created, error } = await supabase
+          .from('staff_profiles')
+          .insert([payload])
+          .select('id')
+          .single();
+        if (error) throw error;
+
+        if (formCreateAccount && formIsActive && created?.id) {
+          try {
+            const json = await authedFetch('/api/accounts', {
+              method: 'POST',
+              body: JSON.stringify({ action: 'create_for_staff', staff_profile_id: created.id }),
+            });
+            showPin(payload.full_name, json.username, json.pin);
+          } catch (accErr: any) {
+            alert('Pegawai tersimpan, tetapi akun login gagal dibuat: ' + accErr.message);
+          }
         }
         setStaffMessage({ text: 'Karyawan baru berhasil ditambahkan!', type: 'success' });
       } else {
@@ -472,16 +570,10 @@ export default function LiveExecutiveSummary() {
           .from('staff_profiles')
           .update(payload)
           .eq('id', editingStaffId);
-        if (error) {
-          await supabase.from('users').update({
-            username: formFullName.trim(),
-            active_staff_name: formNickname.trim().toUpperCase(),
-            role_name: formRole.toUpperCase(),
-            role: formRole.toUpperCase(),
-            location_id: formLocationId || null,
-            is_active: formIsActive
-          }).eq('id', editingStaffId);
-        }
+        if (error) throw error;
+
+        // Nama, jabatan, outlet, dan status akun login ikut diperbarui
+        if (editingStaffId) await syncAccount(editingStaffId);
         setStaffMessage({ text: 'Data karyawan berhasil diperbarui!', type: 'success' });
       }
 
@@ -1259,6 +1351,7 @@ export default function LiveExecutiveSummary() {
                       <th className="py-3 px-3">Peran / Jabatan</th>
                       <th className="py-3 px-3">Penempatan Utama</th>
                       <th className="py-3 px-3 text-center">Status Akun</th>
+                      {canManageAccounts && <th className="py-3 px-3">Akun Login</th>}
                       <th className="py-3 px-4 text-center w-28">Aksi</th>
                     </tr>
                   </thead>
@@ -1295,6 +1388,51 @@ export default function LiveExecutiveSummary() {
                               {isActive ? 'Aktif' : 'Non-Aktif'}
                             </span>
                           </td>
+                          {canManageAccounts && (
+                            <td className="py-3 px-3">
+                              {(() => {
+                                const acc = accountsByStaff[p.id];
+                                const busy = accountBusyId === p.id;
+                                if (!acc) {
+                                  return isActive ? (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => handleCreateAccount(p)}
+                                      className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[10px] font-black disabled:opacity-40 cursor-pointer"
+                                    >
+                                      {busy ? 'Membuat...' : '+ Buat Akun'}
+                                    </button>
+                                  ) : (
+                                    <span className="text-slate-300">-</span>
+                                  );
+                                }
+                                return (
+                                  <div className="flex items-center gap-2">
+                                    <div>
+                                      <div className="font-black text-slate-800">{acc.username}</div>
+                                      <div className={`text-[10px] font-bold ${
+                                        !acc.is_active ? 'text-rose-500' : acc.must_change_pin ? 'text-amber-600' : 'text-emerald-600'
+                                      }`}>
+                                        {!acc.is_active ? 'Nonaktif' : acc.must_change_pin ? 'Belum ganti PIN' : 'Aktif'}
+                                      </div>
+                                    </div>
+                                    {acc.is_active && (
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => handleResetPin(p, acc)}
+                                        className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors disabled:opacity-40 cursor-pointer"
+                                        title="Reset PIN"
+                                      >
+                                        <KeyRound className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+                            </td>
+                          )}
                           <td className="py-3 px-4 text-center">
                             <div className="flex items-center justify-center gap-1.5">
                               <button
@@ -1400,12 +1538,12 @@ export default function LiveExecutiveSummary() {
                     onChange={(e) => setFormRole(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none"
                   >
-                    <option value="CREW">CREW</option>
-                    <option value="LEADER">LEADER</option>
-                    <option value="KASIR">KASIR</option>
-                    <option value="KITCHEN">KITCHEN</option>
-                    <option value="HR">HR</option>
-                    <option value="ADMIN">ADMIN</option>
+                    {JABATAN_OPTIONS.map((j) => (
+                      <option key={j} value={j}>{j}</option>
+                    ))}
+                    {!JABATAN_OPTIONS.includes(formRole) && (
+                      <option value={formRole}>{formRole} (perlu diganti)</option>
+                    )}
                   </select>
                 </div>
 
@@ -1441,6 +1579,23 @@ export default function LiveExecutiveSummary() {
                 </select>
               </div>
 
+              {modalMode === 'create' && canManageAccounts && (
+                <label className="flex items-start gap-2 p-3 bg-indigo-50/60 border border-indigo-100 rounded-xl cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formCreateAccount}
+                    onChange={(e) => setFormCreateAccount(e.target.checked)}
+                    className="mt-0.5 accent-indigo-600"
+                  />
+                  <span className="text-[11px] font-bold text-slate-700 leading-snug">
+                    Buatkan akun login
+                    <span className="block font-medium text-slate-500">
+                      ID Akun dan PIN sementara akan tampil setelah disimpan.
+                    </span>
+                  </span>
+                </label>
+              )}
+
               <div className="pt-2 flex gap-2">
                 <button
                   type="button"
@@ -1458,6 +1613,58 @@ export default function LiveExecutiveSummary() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: ID AKUN & PIN SEMENTARA (TAMPIL SEKALI) */}
+      {pinResult && (
+        <div className="fixed inset-0 z-[60] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-sm rounded-3xl p-6 shadow-2xl border border-slate-100 space-y-4">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+                <KeyRound className="w-4 h-4" />
+              </div>
+              <h3 className="text-sm font-black text-slate-900">Akun Login {pinResult.name}</h3>
+            </div>
+            <div className="bg-slate-50 border border-slate-100 rounded-2xl p-4 space-y-3">
+              <div>
+                <span className="block text-[10px] font-black uppercase text-slate-400">ID Akun</span>
+                <span className="text-lg font-black text-slate-900">{pinResult.username}</span>
+              </div>
+              <div>
+                <span className="block text-[10px] font-black uppercase text-slate-400">PIN Sementara</span>
+                <div className="flex items-center gap-3">
+                  <span className="text-2xl font-black tracking-[0.35em] text-indigo-700">{pinResult.pin}</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(`ID: ${pinResult.username} | PIN: ${pinResult.pin}`);
+                        setPinCopied(true);
+                      } catch {
+                        setPinCopied(false);
+                      }
+                    }}
+                    className="flex items-center gap-1 px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[10px] font-bold text-slate-600 cursor-pointer"
+                  >
+                    {pinCopied ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    {pinCopied ? 'Tersalin' : 'Salin'}
+                  </button>
+                </div>
+              </div>
+            </div>
+            <p className="text-[11px] font-medium text-slate-500 leading-snug">
+              PIN ini hanya ditampilkan sekali. Berikan langsung ke pegawai, jangan lewat grup.
+              Pegawai wajib membuat PIN sendiri saat login pertama.
+            </p>
+            <button
+              type="button"
+              onClick={() => setPinResult(null)}
+              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs rounded-xl cursor-pointer"
+            >
+              Sudah dicatat, tutup
+            </button>
           </div>
         </div>
       )}
