@@ -167,6 +167,12 @@ export default function HRDashboardPage() {
                 isLate = true;
               }
             }
+            // Middle (Leader): Mulai 12:00, toleransi s/d 12:15 WITA
+            else if (item.shift === 'MIDDLE') {
+              if (inMinutes > 12 * 60 + 15) {
+                isLate = true;
+              }
+            }
             // 2. Shift 2 Crew: Mulai 15:00, toleransi s/d 15:15 WITA (915 menit)
             else if (item.shift === 'SHIFT_2') {
               if (inMinutes > 15 * 60 + 15) {
@@ -555,7 +561,7 @@ export default function HRDashboardPage() {
                       Analisa Kedisiplinan Kru & Evaluasi Kehadiran
                     </h2>
                     <p className="text-xs font-medium text-slate-400">
-                      Shift 1 (08:00 WITA, tol. 15 mnt), Shift 2 (15:00 WITA, tol. 15 mnt), HR (09:00 WITA, tol. 15 mnt).
+                      Shift 1 (08:00 WITA), Middle (12:00 WITA), Shift 2 (15:00 WITA), HR (09:00 WITA) · toleransi 15 menit.
                     </p>
                   </div>
                 </div>
