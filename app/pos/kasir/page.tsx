@@ -27,6 +27,8 @@ type CashShift = {
 };
 
 type Recap = {
+  dayCount: number;
+  daySales: number;
   orderCount: number;
   openBills: number;
   sales: number;
@@ -193,7 +195,20 @@ export default function PosKasirPage() {
 
       const sales = paid.reduce((sum: number, o: any) => sum + Number(o.grand_total), 0);
       const cashSales = byMethod['CASH'] || 0;
+
+      // TC & APC sepanjang hari ini (semua kas di outlet ini)
+      const { data: dayOrders } = await posSupabase
+        .from('pos_orders')
+        .select('grand_total')
+        .eq('location_id', device.location_id)
+        .eq('operational_date', shift.operational_date)
+        .eq('status', 'PAID');
+      const dayCount = (dayOrders ?? []).length;
+      const daySales = (dayOrders ?? []).reduce((sum: number, o: any) => sum + Number(o.grand_total), 0);
+
       setRecap({
+        dayCount,
+        daySales,
         orderCount: paid.length,
         openBills,
         sales,
@@ -253,8 +268,14 @@ export default function PosKasirPage() {
         lr('Tutup', fmtTime(closedAt)),
         lr('Tanggal', shift.operational_date),
         '-'.repeat(W),
-        lr('TC (jumlah transaksi)', String(recap.orderCount)),
-        lr('APC (rata-rata/struk)', num(recap.orderCount ? recap.sales / recap.orderCount : 0)),
+        'HARI INI (semua kas)',
+        lr('TC', String(recap.dayCount)),
+        lr('APC', num(recap.dayCount ? recap.daySales / recap.dayCount : 0)),
+        lr('Penjualan hari ini', num(recap.daySales)),
+        '-'.repeat(W),
+        'KAS INI',
+        lr('TC', String(recap.orderCount)),
+        lr('APC', num(recap.orderCount ? recap.sales / recap.orderCount : 0)),
         lr('Total penjualan', num(recap.sales)),
         ...Object.entries(recap.byMethod).map(([m, v]) => lr(`  ${methodLabel(m)}`, num(v))),
         '-'.repeat(W),
@@ -507,8 +528,15 @@ export default function PosKasirPage() {
                     </div>
                   )}
                   <div className="text-sm space-y-1.5">
-                    <div className="flex justify-between"><span className="font-bold text-slate-500">TC (jumlah transaksi)</span><b>{recap.orderCount}</b></div>
-                    <div className="flex justify-between"><span className="font-bold text-slate-500">APC (rata-rata per struk)</span><b>{rupiah(recap.orderCount ? recap.sales / recap.orderCount : 0)}</b></div>
+                    <div className="p-3 rounded-2xl bg-indigo-50 space-y-1 mb-2">
+                      <div className="text-[11px] font-black text-[#5252ea] uppercase">Hari ini (semua kas)</div>
+                      <div className="flex justify-between"><span className="font-bold text-slate-600">TC</span><b>{recap.dayCount}</b></div>
+                      <div className="flex justify-between"><span className="font-bold text-slate-600">APC</span><b>{rupiah(recap.dayCount ? recap.daySales / recap.dayCount : 0)}</b></div>
+                      <div className="flex justify-between"><span className="font-bold text-slate-600">Penjualan hari ini</span><b>{rupiah(recap.daySales)}</b></div>
+                    </div>
+                    <div className="text-[11px] font-black text-slate-400 uppercase">Kas ini</div>
+                    <div className="flex justify-between"><span className="font-bold text-slate-500">TC</span><b>{recap.orderCount}</b></div>
+                    <div className="flex justify-between"><span className="font-bold text-slate-500">APC</span><b>{rupiah(recap.orderCount ? recap.sales / recap.orderCount : 0)}</b></div>
                     <div className="flex justify-between"><span className="font-bold text-slate-500">Total penjualan</span><b>{rupiah(recap.sales)}</b></div>
                     {Object.entries(recap.byMethod).map(([m, v]) => (
                       <div key={m} className="flex justify-between pl-3"><span className="font-bold text-slate-400">{methodLabel(m)}</span><span className="font-bold">{rupiah(v)}</span></div>
