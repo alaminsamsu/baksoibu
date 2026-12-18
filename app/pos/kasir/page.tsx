@@ -253,7 +253,8 @@ export default function PosKasirPage() {
         lr('Tutup', fmtTime(closedAt)),
         lr('Tanggal', shift.operational_date),
         '-'.repeat(W),
-        lr('Jumlah transaksi', String(recap.orderCount)),
+        lr('TC (jumlah transaksi)', String(recap.orderCount)),
+        lr('APC (rata-rata/struk)', num(recap.orderCount ? recap.sales / recap.orderCount : 0)),
         lr('Total penjualan', num(recap.sales)),
         ...Object.entries(recap.byMethod).map(([m, v]) => lr(`  ${methodLabel(m)}`, num(v))),
         '-'.repeat(W),
@@ -506,7 +507,8 @@ export default function PosKasirPage() {
                     </div>
                   )}
                   <div className="text-sm space-y-1.5">
-                    <div className="flex justify-between"><span className="font-bold text-slate-500">Jumlah transaksi</span><b>{recap.orderCount}</b></div>
+                    <div className="flex justify-between"><span className="font-bold text-slate-500">TC (jumlah transaksi)</span><b>{recap.orderCount}</b></div>
+                    <div className="flex justify-between"><span className="font-bold text-slate-500">APC (rata-rata per struk)</span><b>{rupiah(recap.orderCount ? recap.sales / recap.orderCount : 0)}</b></div>
                     <div className="flex justify-between"><span className="font-bold text-slate-500">Total penjualan</span><b>{rupiah(recap.sales)}</b></div>
                     {Object.entries(recap.byMethod).map(([m, v]) => (
                       <div key={m} className="flex justify-between pl-3"><span className="font-bold text-slate-400">{methodLabel(m)}</span><span className="font-bold">{rupiah(v)}</span></div>
