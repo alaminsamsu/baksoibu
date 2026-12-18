@@ -3,7 +3,7 @@
 // =====================================================================
 // app/pos/transaksi/page.tsx — Layar Transaksi POS (bill terbuka)
 // Kiri  : daftar bill terbuka (nama customer + meja) + Transaksi Baru
-// Kanan : menu per kategori + keranjang pesanan + catatan cepat
+// Kanan : menu per kategori + keranjang pesanan + catatan cepat + Bayar
 // Pesanan baru disimpan dengan "Simpan Pesanan". Item yang sudah tersimpan
 // hanya bisa dibatalkan lewat VOID (persetujuan Leader, langkah berikutnya).
 // =====================================================================
@@ -11,6 +11,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { posSupabase, getPosDevice, type PosDevice } from '@/lib/posClient';
+import BayarModal from '@/components/pos/BayarModal';
 import {
   ArrowLeft, Plus, Minus, Trash2, Save, Wallet, AlertCircle, X, Utensils, ShoppingBag, StickyNote, RefreshCw,
 } from 'lucide-react';
@@ -69,6 +70,9 @@ export default function PosTransaksiPage() {
   const [newName, setNewName] = useState('');
   const [newType, setNewType] = useState<'DINE_IN' | 'TAKE_AWAY'>('DINE_IN');
   const [newTable, setNewTable] = useState<string>('');
+
+  // modal bayar
+  const [showPay, setShowPay] = useState(false);
 
   // ---------- muat data ----------
   const loadOrders = useCallback(async (dev: PosDevice) => {
@@ -530,7 +534,7 @@ export default function PosTransaksiPage() {
                   <button
                     type="button"
                     disabled={savedItems.length === 0}
-                    onClick={() => alert('Layar Bayar dibangun di Langkah 6.')}
+                    onClick={() => setShowPay(true)}
                     className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-2xl text-base font-black flex items-center justify-center gap-2"
                   >
                     <Wallet className="w-5 h-5" /> Bayar
@@ -541,6 +545,25 @@ export default function PosTransaksiPage() {
           )}
         </aside>
       </div>
+
+      {/* Modal Bayar */}
+      {showPay && current && device && cashier && (
+        <BayarModal
+          order={current}
+          items={savedItems}
+          tableLabel={tableLabel(current.table_id)}
+          device={device}
+          cashierName={cashier.full_name}
+          onPaid={(id) => setOrders((prev) => prev.filter((o) => o.id !== id))}
+          onClose={() => {
+            setShowPay(false);
+            if (current && !orders.some((o) => o.id === current.id)) {
+              setCurrent(null);
+              setSavedItems([]);
+            }
+          }}
+        />
+      )}
 
       {/* Modal Transaksi Baru */}
       {showNew && (
