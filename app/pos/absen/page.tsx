@@ -390,4 +390,56 @@ export default function PosAbsenPage() {
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    <div className="text-xs
+                    <div className="text-xs font-black text-slate-400 uppercase tracking-wider">Pilih shift</div>
+                    <div className="grid grid-cols-1 gap-2">
+                      {shiftsFor(selected).map((sh) => (
+                        <button
+                          key={sh.code}
+                          type="button"
+                          onClick={() => setShiftCode(sh.code)}
+                          className={`py-3.5 px-4 rounded-2xl border-2 flex items-center justify-between text-base font-black ${
+                            shiftCode === sh.code
+                              ? 'border-[#5252ea] bg-indigo-50 text-[#5252ea]'
+                              : 'border-slate-100 text-slate-700'
+                          }`}
+                        >
+                          <span>{sh.name}</span>
+                          <span className="text-sm font-bold opacity-70">
+                            {sh.start_time.slice(0, 5)}–{sh.end_time.slice(0, 5)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!shiftCode}
+                      onClick={startCamera}
+                      className="w-full py-4 bg-[#5252ea] hover:bg-[#4343d6] disabled:opacity-50 text-white rounded-2xl text-lg font-black flex items-center justify-center gap-2"
+                    >
+                      <Camera className="w-5 h-5" /> Lanjut Selfie
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            {step === 'kamera' && (
+              <div className="space-y-4">
+                <div className="rounded-2xl overflow-hidden bg-black aspect-[4/3]">
+                  <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover -scale-x-100" />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleClockIn}
+                  className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl text-lg font-black flex items-center justify-center gap-2"
+                >
+                  <Camera className="w-5 h-5" /> Ambil Foto & Absen Masuk
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
