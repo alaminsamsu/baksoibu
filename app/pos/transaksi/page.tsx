@@ -12,6 +12,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { posSupabase, getPosDevice, type PosDevice } from '@/lib/posClient';
 import BayarModal from '@/components/pos/BayarModal';
+import VoidModal from '@/components/pos/VoidModal';
 import {
   ArrowLeft, Plus, Minus, Trash2, Save, Wallet, AlertCircle, X, Utensils, ShoppingBag, StickyNote, RefreshCw,
 } from 'lucide-react';
@@ -73,6 +74,8 @@ export default function PosTransaksiPage() {
 
   // modal bayar
   const [showPay, setShowPay] = useState(false);
+  // modal void: item tertentu, atau 'BILL' untuk batalkan seluruh bill
+  const [voidTarget, setVoidTarget] = useState<SavedItem | 'BILL' | null>(null);
 
   // ---------- muat data ----------
   const loadOrders = useCallback(async (dev: PosDevice) => {
@@ -431,6 +434,17 @@ export default function PosTransaksiPage() {
                   {current.order_type === 'DINE_IN' ? <Utensils className="w-3.5 h-3.5" /> : <ShoppingBag className="w-3.5 h-3.5" />}
                   {current.order_type === 'DINE_IN' ? `Meja ${tableLabel(current.table_id)}` : 'Bungkus'} · {current.order_no}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (draft.length && !confirm('Pesanan yang belum disimpan akan dibuang. Lanjut?')) return;
+                    setDraft([]);
+                    setVoidTarget('BILL');
+                  }}
+                  className="mt-2 text-[11px] font-black text-red-500 hover:text-red-700"
+                >
+                  Batalkan bill
+                </button>
               </div>
 
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
@@ -438,13 +452,20 @@ export default function PosTransaksiPage() {
                   <div className="space-y-1.5">
                     <div className="text-[11px] font-black text-slate-400 uppercase">Sudah dipesan</div>
                     {savedItems.map((i) => (
-                      <div key={i.id} className="flex justify-between text-sm">
-                        <div>
+                      <div key={i.id} className="flex justify-between items-start gap-2 text-sm">
+                        <div className="flex-1">
                           <span className="font-black text-slate-700">{i.qty}× </span>
                           <span className="font-bold text-slate-700">{i.menu_name}</span>
                           {i.notes && <div className="text-[11px] font-bold text-slate-400">{i.notes}</div>}
                         </div>
                         <span className="font-bold text-slate-500">{rupiah(i.line_total)}</span>
+                        <button
+                          type="button"
+                          onClick={() => setVoidTarget(i)}
+                          className="px-2 py-1 rounded-lg text-[10px] font-black text-red-500 border border-red-200 hover:bg-red-50"
+                        >
+                          VOID
+                        </button>
                       </div>
                     ))}
                   </div>
@@ -561,6 +582,30 @@ export default function PosTransaksiPage() {
               setCurrent(null);
               setSavedItems([]);
             }
+          }}
+        />
+      )}
+
+      {/* Modal Void */}
+      {voidTarget && current && cashier && (
+        <VoidModal
+          orderId={current.id}
+          item={voidTarget === 'BILL' ? null : voidTarget}
+          billLabel={`${current.customer_name} · ${current.order_no}`}
+          requestedBy={cashier.id}
+          onClose={() => setVoidTarget(null)}
+          onDone={async ({ order_status, total }) => {
+            setVoidTarget(null);
+            if (order_status === 'VOID') {
+              setOrders((prev) => prev.filter((o) => o.id !== current.id));
+              setCurrent(null);
+              setSavedItems([]);
+              setDraft([]);
+              return;
+            }
+            const updated = { ...current, subtotal: total, grand_total: total };
+            setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+            await openOrder(updated);
           }}
         />
       )}
